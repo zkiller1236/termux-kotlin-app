@@ -71,7 +71,7 @@ object ExtraKeysConstants {
             put("TAB", "↹")
             put("BKSP", "⌫")
             put("DEL", "⌦")
-            put("DRAWER", "☰")
+            put("DRAWER", "⚙")
             put("KEYBOARD", "⌨")
             put("PASTE", "⎘")
             put("SCROLL", "⇳")
