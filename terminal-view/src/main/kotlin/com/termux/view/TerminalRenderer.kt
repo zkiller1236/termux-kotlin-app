@@ -1,9 +1,13 @@
 package com.termux.view
 
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.PorterDuff
+import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Typeface
+import com.termux.terminal.TerminalBitmap
 import com.termux.terminal.TerminalBuffer
 import com.termux.terminal.TerminalEmulator
 import com.termux.terminal.TerminalRow
@@ -107,7 +111,10 @@ class TerminalRenderer(
                 val codePointWcWidth = WcWidth.width(codePoint)
                 val insideCursor = cursorX == column || (codePointWcWidth == 2 && cursorX == column + 1)
                 val insideSelection = column >= selx1 && column <= selx2
-                val style = lineObject.getStyle(column)
+                // An image slice is drawn over the row afterwards; as text it is a blank in the default style, since
+                // its other style bits hold the slice address, not colors.
+                val cellStyle = lineObject.getStyle(column)
+                val style = if (TextStyle.isTerminalBitmap(cellStyle)) TextStyle.NORMAL else cellStyle
 
                 // Check if the measured text width for this code point is not the same as that expected by wcwidth().
                 // This could happen for some fonts which are not truly monospace, or for more exotic characters such as
@@ -165,6 +172,47 @@ class TerminalRenderer(
                 canvas, line, palette, heightOffset, lastRunStartColumn, columnWidthSinceLastRun, lastRunStartIndex, charsSinceLastRun,
                 measuredWidthForRun, cursorColor, cursorShape, lastRunStyle, reverseVideo || invertCursorTextColor || lastRunInsideSelection
             )
+
+            if (lineObject.mHasTerminalBitmap) drawTerminalBitmaps(canvas, screen, lineObject, columns, heightOffset)
+        }
+    }
+
+    private val mBitmapSrcRect = Rect()
+    private val mBitmapDestRect = RectF()
+
+    /** Draw the image slices of one row; [y] is the row's baseline offset as passed to drawTextRun(). */
+    private fun drawTerminalBitmaps(canvas: Canvas, screen: TerminalBuffer, lineObject: TerminalRow, columns: Int, y: Float) {
+        val top = y - mFontLineSpacingAndAscent + mFontAscent
+        for (column in 0 until columns) {
+            val style = lineObject.getStyle(column)
+            if (!TextStyle.isTerminalBitmap(style)) continue
+            val terminalBitmap = screen.getTerminalBitmap(style) ?: continue
+            val bitmap = androidBitmap(terminalBitmap) ?: continue
+            val x = TextStyle.getTerminalBitmapX(style)
+            val sliceY = TextStyle.getTerminalBitmapY(style)
+            if (x >= terminalBitmap.columns || sliceY >= terminalBitmap.rows) continue
+            mBitmapSrcRect.set(
+                x * terminalBitmap.cellWidth, sliceY * terminalBitmap.cellHeight,
+                (x + 1) * terminalBitmap.cellWidth, (sliceY + 1) * terminalBitmap.cellHeight
+            )
+            val left = column * mFontWidth
+            mBitmapDestRect.set(left, top, left + mFontWidth, y)
+            canvas.drawBitmap(bitmap, mBitmapSrcRect, mBitmapDestRect, null)
+        }
+    }
+
+    /** The platform bitmap for [terminalBitmap], made once from its pixels, which are then released. */
+    private fun androidBitmap(terminalBitmap: TerminalBitmap): Bitmap? {
+        (terminalBitmap.renderCache as? Bitmap)?.let { return it }
+        val pixels = terminalBitmap.pixels ?: return null
+        return try {
+            Bitmap.createBitmap(pixels, terminalBitmap.width, terminalBitmap.height, Bitmap.Config.ARGB_8888).also {
+                terminalBitmap.renderCache = it
+                terminalBitmap.pixels = null
+            }
+        } catch (t: Throwable) {
+            // Out of memory or a bad size: the slices stay blank rather than taking the view down.
+            null
         }
     }
 

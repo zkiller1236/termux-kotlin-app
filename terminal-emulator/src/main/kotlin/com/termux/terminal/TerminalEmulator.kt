@@ -210,6 +210,12 @@ class TerminalEmulator(
     /** Holds OSC and device control arguments, which can be strings. */
     private val mOSCOrDeviceControlArgs = StringBuilder()
 
+    /** The sixel image being received, while inside `DCS ... q <sixel data> ST`. Bytes go straight to it. */
+    private var mSixel: TerminalSixel? = null
+
+    /** True after an ESC inside a device control string: a following `\\` completes the string terminator. */
+    private var mDcsEscPending = false
+
     private var mContinueSequence = false
 
     /** The current state of the escape sequence state machine. One of the ESC_* constants. */
@@ -398,6 +404,9 @@ class TerminalEmulator(
     fun append(buffer: ByteArray, length: Int) {
         for (i in 0 until length)
             processByte(buffer[i])
+        // Free images whose cells were overwritten or scrolled away. Throttled, and free when there are no images.
+        mMainBuffer.gcTerminalBitmaps(false)
+        mAltBuffer.gcTerminalBitmaps(false)
     }
 
 
@@ -489,10 +498,11 @@ class TerminalEmulator(
                 mCursorCol = nextTabStop(1)
             }
             10, 11, 12 -> { // Line feed (LF, \n), Vertical tab (VT, \v), Form feed (FF, \f).
-                doLinefeed()
+                // Inside a device control string (such as sixel data, which encoders wrap) it is not a cursor motion.
+                if (mEscapeState != ESC_P) doLinefeed()
             }
             13 -> { // Carriage return (CR, \r).
-                setCursorCol(mLeftMargin)
+                if (mEscapeState != ESC_P) setCursorCol(mLeftMargin)
             }
             14 -> { // Shift Out (Ctrl-N, SO) → Switch to Alternate Character Set. This invokes the G1 character set.
                 mUseLineDrawingUsesG0 = false
@@ -501,6 +511,8 @@ class TerminalEmulator(
                 mUseLineDrawingUsesG0 = true
             }
             24, 26 -> { // CAN, SUB.
+                mSixel = null
+                mDcsEscPending = false
                 if (mEscapeState != ESC_NONE) {
                     mEscapeState = ESC_NONE
                     emitCodePoint(127)
@@ -509,7 +521,8 @@ class TerminalEmulator(
             27 -> { // ESC
                 // Starts an escape sequence unless we're parsing a string
                 if (mEscapeState == ESC_P) {
-                    // XXX: Ignore escape when reading device control sequence, since it may be part of string terminator.
+                    // Possibly the first half of the string terminator `ESC \`, see doDeviceControl().
+                    mDcsEscPending = true
                     return
                 } else if (mEscapeState != ESC_OSC) {
                     startEscapeSequence()
@@ -711,6 +724,42 @@ class TerminalEmulator(
 
     /** When in [ESC_P] ("device control") sequence. */
     private fun doDeviceControl(b: Int) {
+        val stringTerminator = mDcsEscPending && b == '\\'.code
+        if (mDcsEscPending) {
+            mDcsEscPending = false
+            if (b != '\\'.code) {
+                // ESC followed by anything but `\` cancels the string and starts a new escape sequence.
+                mSixel = null
+                mOSCOrDeviceControlArgs.setLength(0)
+                finishSequence()
+                startEscapeSequence()
+                processCodePoint(b)
+                return
+            }
+        }
+
+        val sixel = mSixel
+        if (sixel != null) {
+            if (stringTerminator) {
+                // `ESC \` ends the image. A bare `\` is sixel data (0x5C), not a terminator.
+                mSixel = null
+                finishSixel(sixel)
+                finishSequence()
+            } else {
+                sixel.feed(b)
+                continueSequence(mEscapeState)
+            }
+            return
+        }
+
+        if (b == 'q'.code && mOSCOrDeviceControlArgs.all { it == ';' || it in '0'..'9' }) {
+            // `DCS P1 ; P2 ; P3 q`: a sixel image follows. P1 (aspect ratio) and P2 (background) are not honoured.
+            mOSCOrDeviceControlArgs.setLength(0)
+            mSixel = TerminalSixel()
+            continueSequence(mEscapeState)
+            return
+        }
+
         when (b) {
             '\\'.code -> {
                 val dcs = mOSCOrDeviceControlArgs.toString()
@@ -781,6 +830,18 @@ class TerminalEmulator(
         }
     }
 
+    /** Put a finished [sixel] into the cell grid at the cursor and move the cursor to the line below it. */
+    private fun finishSixel(sixel: TerminalSixel) {
+        if (sixel.failed) {
+            Logger.logError(mClient, LOG_TAG, "Ignoring a sixel image larger than ${TerminalBitmap.MAX_BITMAP_BYTES} bytes or that could not be allocated")
+            return
+        }
+        if (mCellWidthPixels <= 0 || mCellHeightPixels <= 0) return
+        mAboutToAutoWrap = false
+        val lineFeeds = mScreen.addSixel(sixel, mCursorCol, mCursorRow, mCellWidthPixels, mCellHeightPixels)
+        for (i in 0 until lineFeeds) doLinefeed()
+    }
+
     /** When in [ESC_APC] (APC, Application Program Command) sequence. */
     private fun doApc(b: Int) {
         if (b == 27) {
@@ -820,6 +881,16 @@ class TerminalEmulator(
     /** Process byte while in the [ESC_CSI_QUESTIONMARK] escape state. */
     private fun doCsiQuestionMark(b: Int) {
         when (b) {
+            'S'.code -> { // XTSMGRAPHICS `CSI ? Pi ; Pa ; Pv S`: graphics capabilities. Settings are read-only here.
+                val item = getArg(0, 0, false)
+                val action = getArg(1, 0, false)
+                when {
+                    action !in 1..4 -> mSession.write("\u001b[?$item;2;0S")
+                    item == 1 -> mSession.write("\u001b[?1;0;${TerminalSixel.COLOR_REGISTERS}S")
+                    item == 2 -> mSession.write("\u001b[?2;0;${mColumns * mCellWidthPixels};${mRows * mCellHeightPixels}S")
+                    else -> mSession.write("\u001b[?$item;1;0S")
+                }
+            }
             'J'.code, 'K'.code -> { // DECSED, DECSEL
                 mAboutToAutoWrap = false
                 val fillChar = ' '.code
@@ -1060,6 +1131,8 @@ class TerminalEmulator(
             'N'.code, '0'.code -> { } // SS2, SS3 - ignore
             'P'.code -> { // Device control string
                 mOSCOrDeviceControlArgs.setLength(0)
+                mSixel = null
+                mDcsEscPending = false
                 continueSequence(ESC_P)
             }
             '['.code -> continueSequence(ESC_CSI)
@@ -1219,7 +1292,7 @@ class TerminalEmulator(
                 }
             }
             'c'.code -> { // DA1 - Primary Device Attributes
-                if (getArg0(0) == 0) mSession.write("\u001b[?64;1;2;6;9;15;18;21;22c")
+                if (getArg0(0) == 0) mSession.write("\u001b[?64;1;2;4;6;9;15;18;21;22c")
             }
             'd'.code -> setCursorRow(minOf(maxOf(1, getArg0(1)), mRows) - 1) // VPA
             'e'.code -> setCursorPosition(mCursorCol, mCursorRow + getArg0(1)) // VPR
@@ -1813,6 +1886,8 @@ class TerminalEmulator(
 
     /** Reset terminal state so user can interact with it regardless of present state. */
     fun reset() {
+        mSixel = null
+        mDcsEscPending = false
         setCursorStyle()
         mKittyKeyboardFlags = 0
         mKittyKeyboardStack.clear()

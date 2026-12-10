@@ -530,5 +530,115 @@ class TerminalBuffer(
             Arrays.fill(mLines, mScreenFirstRow - mActiveTranscriptRows, mScreenFirstRow, null)
         }
         mActiveTranscriptRows = 0
+        // Images still on screen keep their cells; the ones only in the cleared history go.
+        gcTerminalBitmaps(force = true)
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // Images (sixel). See [TerminalBitmap] for how an image lives in the cell grid.
+
+    /** The images referenced by cells of this buffer, by bitmap number, oldest first. */
+    private val mTerminalBitmaps = LinkedHashMap<Int, TerminalBitmap>()
+
+    /** The bytes held by [mTerminalBitmaps]. */
+    private var mTerminalBitmapsBytes = 0L
+
+    /** The number to try first for the next image. */
+    private var mNextTerminalBitmapNum = 0
+
+    /** [System.nanoTime] of the last unforced [gcTerminalBitmaps] scan. */
+    private var mLastTerminalBitmapsGc = 0L
+
+    /** The image a bitmap-slice [style] refers to, or null if it is not a slice or the image was dropped. */
+    @Synchronized
+    fun getTerminalBitmap(style: Long): TerminalBitmap? {
+        val num = TextStyle.getTerminalBitmapNum(style)
+        return if (num < 0) null else mTerminalBitmaps[num]
+    }
+
+    /** The number of images this buffer holds. */
+    val terminalBitmapCount: Int
+        @Synchronized get() = mTerminalBitmaps.size
+
+    /**
+     * Place a decoded [sixel] with its top-left corner at ([column], [row]), scrolling the screen up when the image
+     * runs past the bottom. Returns how many line feeds put the cursor on the line below the image, 0 if the image
+     * could not be placed.
+     */
+    @Synchronized
+    fun addSixel(sixel: TerminalSixel, column: Int, row: Int, cellWidth: Int, cellHeight: Int): Int {
+        if (column !in 0 until mColumns || row !in 0 until mScreenRows) return 0
+        val num = nextFreeTerminalBitmapNum()
+        val bitmap = TerminalBitmap.fromSixel(num, sixel, cellWidth, cellHeight, mColumns - column) ?: return 0
+        makeRoomForTerminalBitmap(bitmap.byteCount)
+        mTerminalBitmaps[num] = bitmap
+        mTerminalBitmapsBytes += bitmap.byteCount
+
+        // Slice rows are addressed with 12 bits, and rows scrolled past the whole history are gone anyway.
+        val rows = minOf(bitmap.rows, 0xfff, mTotalRows)
+        var scrolled = 0
+        for (i in 0 until rows) {
+            if (row + i - scrolled == mScreenRows) {
+                scrollDownOneLine(0, mScreenRows, TextStyle.NORMAL)
+                scrolled++
+            }
+            for (j in 0 until bitmap.columns) {
+                setChar(column + j, row + i - scrolled, ' '.code, TextStyle.encodeTerminalBitmap(num, j, i))
+            }
+        }
+        return rows - scrolled
+    }
+
+    private fun nextFreeTerminalBitmapNum(): Int {
+        if (mTerminalBitmaps.size > TextStyle.TERMINAL_BITMAP_MAX_NUM) {
+            gcTerminalBitmaps(force = true)
+            if (mTerminalBitmaps.size > TextStyle.TERMINAL_BITMAP_MAX_NUM) removeTerminalBitmap(mTerminalBitmaps.keys.first())
+        }
+        var num = mNextTerminalBitmapNum
+        while (mTerminalBitmaps.containsKey(num)) num = (num + 1) and TextStyle.TERMINAL_BITMAP_MAX_NUM
+        mNextTerminalBitmapNum = (num + 1) and TextStyle.TERMINAL_BITMAP_MAX_NUM
+        return num
+    }
+
+    private fun makeRoomForTerminalBitmap(bytes: Long) {
+        if (mTerminalBitmapsBytes + bytes <= TerminalBitmap.MAX_TOTAL_BYTES) return
+        gcTerminalBitmaps(force = true)
+        while (mTerminalBitmaps.isNotEmpty() && mTerminalBitmapsBytes + bytes > TerminalBitmap.MAX_TOTAL_BYTES) {
+            removeTerminalBitmap(mTerminalBitmaps.keys.first())
+        }
+    }
+
+    private fun removeTerminalBitmap(num: Int) {
+        val removed = mTerminalBitmaps.remove(num) ?: return
+        mTerminalBitmapsBytes -= removed.byteCount
+    }
+
+    /**
+     * Drop every image no cell refers to any more: scrolled out of the history, overwritten or erased. Unless
+     * [force]d, scans at most every few seconds, so it can be called after every chunk of output.
+     */
+    @Synchronized
+    fun gcTerminalBitmaps(force: Boolean) {
+        if (mTerminalBitmaps.isEmpty()) return
+        val now = System.nanoTime()
+        if (!force && now - mLastTerminalBitmapsGc < 5_000_000_000L) return
+        mLastTerminalBitmapsGc = now
+
+        val referenced = HashSet<Int>()
+        for (line in mLines) {
+            if (line == null || !line.mHasTerminalBitmap) continue
+            var found = false
+            for (column in 0 until minOf(mColumns, line.mStyle.size)) {
+                val num = TextStyle.getTerminalBitmapNum(line.mStyle[column])
+                if (num >= 0) {
+                    referenced.add(num)
+                    found = true
+                }
+            }
+            line.mHasTerminalBitmap = found
+        }
+        for (num in mTerminalBitmaps.keys.toList()) {
+            if (num !in referenced) removeTerminalBitmap(num)
+        }
     }
 }

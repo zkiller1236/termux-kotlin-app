@@ -5,7 +5,7 @@ package com.termux.terminal
  * row in [TerminalRow.mStyle].
  *
  * The bit layout is:
- * - 16 flags (11 currently used).
+ * - 16 flags (11 currently used for text, bit 15 marks a [TerminalBitmap] slice).
  * - 24 for foreground color (only 9 first bits if a color index).
  * - 24 for background color (only 9 first bits if a color index).
  */
@@ -85,4 +85,42 @@ object TextStyle {
     fun decodeEffect(style: Long): Int {
         return (style and 0b11111111111L).toInt()
     }
+
+    /**
+     * If set, the cell is one cell-sized slice of a [TerminalBitmap] (a sixel image), not text. The other bits are
+     * then not colors but the slice address: bitmap number in bits 16-31, slice row in bits 32-43 and slice column in
+     * bits 48-59. See [encodeTerminalBitmap].
+     */
+    const val TERMINAL_BITMAP = 1 shl 15
+
+    private const val TERMINAL_BITMAP_MAX_SLICE = 0xfff
+
+    /** The highest bitmap number that fits in a style. */
+    const val TERMINAL_BITMAP_MAX_NUM = 0xffff
+
+    @JvmStatic
+    fun encodeTerminalBitmap(num: Int, x: Int, y: Int): Long {
+        return ((x.toLong() and TERMINAL_BITMAP_MAX_SLICE.toLong()) shl 48) or
+            ((y.toLong() and TERMINAL_BITMAP_MAX_SLICE.toLong()) shl 32) or
+            ((num.toLong() and TERMINAL_BITMAP_MAX_NUM.toLong()) shl 16) or
+            TERMINAL_BITMAP.toLong()
+    }
+
+    @JvmStatic
+    fun isTerminalBitmap(style: Long): Boolean = (style and TERMINAL_BITMAP.toLong()) != 0L
+
+    /** The bitmap number of a bitmap slice, or -1 if [style] is not a bitmap slice. */
+    @JvmStatic
+    fun getTerminalBitmapNum(style: Long): Int =
+        if (isTerminalBitmap(style)) ((style ushr 16) and TERMINAL_BITMAP_MAX_NUM.toLong()).toInt() else -1
+
+    /** The slice column inside its bitmap, or -1 if [style] is not a bitmap slice. */
+    @JvmStatic
+    fun getTerminalBitmapX(style: Long): Int =
+        if (isTerminalBitmap(style)) ((style ushr 48) and TERMINAL_BITMAP_MAX_SLICE.toLong()).toInt() else -1
+
+    /** The slice row inside its bitmap, or -1 if [style] is not a bitmap slice. */
+    @JvmStatic
+    fun getTerminalBitmapY(style: Long): Int =
+        if (isTerminalBitmap(style)) ((style ushr 32) and TERMINAL_BITMAP_MAX_SLICE.toLong()).toInt() else -1
 }

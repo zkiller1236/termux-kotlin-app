@@ -50,6 +50,12 @@ The channel carrying one session's bytes or **cell grid** from server to client:
 `ParcelFileDescriptor` socketpair, authenticated by the binder call that carried it.
 _Avoid_: pipe, socket layer, IPC
 
+**Image slice**:
+One cell of the **cell grid** that shows a cell-sized piece of an image (today only sixel) instead of a character.
+Its style holds the image number and the slice position, so it scrolls, is overwritten and is erased like text; the
+image is freed when no cell refers to it any more.
+_Avoid_: tile, sprite, overlay (images are not drawn as a layer above the grid)
+
 **Fidelity**:
 Whether the **client** shows what the **server** believes is on screen — vim, tmux, true colour, wide glyphs, IME
 composition included. Measured by the **fidelity gate**, never asserted.
