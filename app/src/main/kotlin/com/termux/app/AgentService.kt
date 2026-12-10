@@ -39,7 +39,6 @@ class AgentService : Service() {
 
     companion object {
         private const val LOG_TAG = "AgentService"
-        private const val NOTIFICATION_ID = TermuxConstants.TERMUX_AGENT_SERVICE_NOTIFICATION_ID
         private const val CHANNEL_ID = "termux_agent_channel"
         
         // Intent actions for IPC
@@ -68,11 +67,12 @@ class AgentService : Service() {
                 return
             }
             
-            val intent = Intent(context, AgentService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            // A plain started service: it only runs while TermuxService (a foreground service with the
+            // one Termux notification) runs, so it needs no notification of its own.
+            try {
+                context.startService(Intent(context, AgentService::class.java))
+            } catch (e: IllegalStateException) {
+                Logger.logError(LOG_TAG, "Could not start agent service: ${e.message}")
             }
         }
         
@@ -96,29 +96,30 @@ class AgentService : Service() {
     override fun onCreate() {
         super.onCreate()
         Logger.logInfo(LOG_TAG, "AgentService created")
-        createNotificationChannel()
+        // The service no longer posts a notification; drop the channel an older build created.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            getSystemService(NotificationManager::class.java)?.deleteNotificationChannel(CHANNEL_ID)
+        }
         registerCommandReceiver()
     }
     
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Logger.logInfo(LOG_TAG, "AgentService starting with Kotlin-native daemon")
         
-        // Start as foreground service with notification
-        startForeground(NOTIFICATION_ID, buildNotification())
-        
         // Start the Kotlin-native agent daemon
         startKotlinDaemon()
         
         isRunning.set(true)
         
-        // Restart if killed
-        return START_STICKY
+        // Not restarted on its own: TermuxService starts it again when a session needs it.
+        return START_NOT_STICKY
     }
     
     override fun onDestroy() {
         Logger.logInfo(LOG_TAG, "AgentService stopping")
         isRunning.set(false)
         stopKotlinDaemon()
+        com.termux.app.agents.daemon.AgentWorker.cancelPeriodicWork(this)
         unregisterCommandReceiver()
         serviceScope.cancel()
         super.onDestroy()
@@ -244,59 +245,6 @@ class AgentService : Service() {
         }"""
     }
     
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Termux Agent Service",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Kotlin-native agent framework running in background"
-                setShowBadge(false)
-            }
-            
-            val notificationManager = getSystemService(NotificationManager::class.java)
-            notificationManager?.createNotificationChannel(channel)
-        }
-    }
-    
-    private fun buildNotification(): Notification {
-        // Null when no app can show a terminal; the notification stays useful without a tap target.
-        val pendingIntent = UiEntryPoint.contentIntent(this, 0, PendingIntent.FLAG_UPDATE_CURRENT)
-        
-        val stats = if (::agentDaemon.isInitialized) {
-            agentDaemon.getStatistics()
-        } else null
-        
-        val statusText = when {
-            stats == null -> "Starting..."
-            stats.state == AgentDaemon.DaemonState.RUNNING -> {
-                val signalInfo = if (stats.activeSignals > 0) {
-                    " • ${stats.activeSignals} signals"
-                } else ""
-                "Active • ${stats.registeredAgents} agents$signalInfo"
-            }
-            stats.state == AgentDaemon.DaemonState.PAUSED -> "Paused"
-            stats.state == AgentDaemon.DaemonState.ERROR -> "Error"
-            else -> "Initializing..."
-        }
-        
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, CHANNEL_ID)
-        } else {
-            @Suppress("DEPRECATION")
-            Notification.Builder(this)
-        }
-        
-        return builder
-            .setContentTitle("Termux Agent Daemon")
-            .setContentText(statusText)
-            .setSmallIcon(R.drawable.ic_service_notification)
-            .setContentIntent(pendingIntent)
-            .setOngoing(true)
-            .build()
-    }
-    
     /**
      * Start the Kotlin-native agent daemon.
      * No Python dependency required.
@@ -318,17 +266,7 @@ class AgentService : Service() {
                     // Schedule WorkManager periodic tasks
                     com.termux.app.agents.daemon.AgentWorker.schedulePeriodicWork(this@AgentService)
                     Logger.logInfo(LOG_TAG, "WorkManager tasks scheduled")
-                    
-                    // Update notification with running status
-                    handler.post {
-                        val notification = buildNotification()
-                        val manager = getSystemService(NotificationManager::class.java)
-                        manager?.notify(NOTIFICATION_ID, notification)
-                    }
-                    
-                    // Start periodic notification updates
-                    startNotificationUpdates()
-                    
+
                 } else {
                     Logger.logError(LOG_TAG, "Failed to start Kotlin agent daemon")
                     scheduleRetry()
@@ -354,27 +292,6 @@ class AgentService : Service() {
             Logger.logInfo(LOG_TAG, "Kotlin agent daemon stopped")
         } catch (e: Exception) {
             Logger.logError(LOG_TAG, "Error stopping daemon: ${e.message}")
-        }
-    }
-    
-    /**
-     * Update notification periodically with daemon statistics.
-     */
-    private fun startNotificationUpdates() {
-        serviceScope.launch {
-            while (isActive && isRunning.get()) {
-                delay(30_000) // Update every 30 seconds
-                
-                try {
-                    handler.post {
-                        val notification = buildNotification()
-                        val manager = getSystemService(NotificationManager::class.java)
-                        manager?.notify(NOTIFICATION_ID, notification)
-                    }
-                } catch (e: Exception) {
-                    // Ignore notification update errors
-                }
-            }
         }
     }
     

@@ -162,6 +162,12 @@ class TermuxService : Service(), AppShell.AppShellClient, TermuxSession.TermuxSe
 
         ensureSshAgentRunning()
         runStartForeground()
+
+        // The agent daemon lives exactly as long as this service, which ends with the last session,
+        // so nothing of Termux keeps running or notifying when no session is open.
+        if (java.io.File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "bin/sh").exists()) {
+            AgentService.startAgentService(this)
+        }
         SystemEventReceiver.registerPackageUpdateEvents(this)
 
         // Only ever restore the wake lock after the service is already in foreground, since
@@ -268,6 +274,8 @@ class TermuxService : Service(), AppShell.AppShellClient, TermuxSession.TermuxSe
         Logger.logVerbose(LOG_TAG, "onDestroy")
 
         mTearingDown = true
+
+        AgentService.stopAgentService(this)
 
         // The wake locks are dropped with the service either way, but the persisted choice of the
         // user must survive, since onCreate() re-acquires the locks on the next start from it.
