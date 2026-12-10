@@ -336,8 +336,30 @@ class TerminalView(context: Context, attributes: AttributeSet?) : View(context, 
                     }
 
                     // Check onKeyDown() for details.
-                    if (mClient!!.readShiftKey())
+                    val shiftHeld = mClient!!.readShiftKey()
+                    if (shiftHeld)
                         codePoint = Character.toUpperCase(codePoint)
+
+                    // With the kitty keyboard protocol active, Enter/Tab/Backspace committed as text
+                    // by the soft keyboard must be encoded as those keys, not as Ctrl+M/Ctrl+I/Ctrl+H
+                    // (which kitty reports as e.g. CSI 109;5u instead of a carriage return).
+                    if ((mEmulator?.getKittyKeyboardFlags() ?: 0) != 0) {
+                        val namedKey = when (codePoint) {
+                            '\n'.code, '\r'.code -> KeyEvent.KEYCODE_ENTER
+                            '\t'.code -> KeyEvent.KEYCODE_TAB
+                            8, 127 -> KeyEvent.KEYCODE_DEL
+                            else -> -1
+                        }
+                        if (namedKey != -1) {
+                            var keyMod = 0
+                            if (mClient!!.readControlKey()) keyMod = keyMod or KeyHandler.KEYMOD_CTRL
+                            if (mClient!!.readAltKey()) keyMod = keyMod or KeyHandler.KEYMOD_ALT
+                            if (shiftHeld) keyMod = keyMod or KeyHandler.KEYMOD_SHIFT
+                            handleKeyCode(namedKey, keyMod)
+                            i++
+                            continue
+                        }
+                    }
 
                     var ctrlHeld = false
                     if (codePoint <= 31 && codePoint != 27) {

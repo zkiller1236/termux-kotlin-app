@@ -107,12 +107,10 @@ No more separate plugin APKs! These features are now built-in:
 
 **Why is it larger than original Termux?**
 
-The APK includes **66 packages rebuilt from source** with native `com.termux.kotlin` paths. These packages have the correct paths compiled directly into the ELF binaries, ensuring:
+The APK embeds the official Termux bootstrap for each architecture (the `universal` APK carries all four). Because the app's package name is `com.termux`, the bootstrap's compiled-in paths (`/data/data/com.termux/files/usr`) are used as-is:
 - ✅ SSL/TLS works immediately (libgnutls uses correct cert path)
 - ✅ Package management works out-of-box (apt/dpkg)
 - ✅ No runtime path-patching needed
-
-The original Termux downloads these packages from their repository, while we bundle them for immediate functionality.
 
 ### 🌍 Proper Environment Configuration
 
@@ -386,7 +384,9 @@ TERMUX_APP_VERSION_NAME=2.5.2 TERMUX_APK_VERSION_TAG=v2.5.2 ./gradlew assembleRe
 
 ### 🔧 Custom Bootstrap
 
-The app includes custom-built bootstraps with native `com.termux.kotlin` paths. To rebuild them:
+> **Note:** Since v2.0.0 the app uses the `com.termux` package name and ships the **official** Termux bootstrap, so `$PREFIX` is `/data/data/com.termux/files/usr`. The custom `com.termux.kotlin` bootstrap below is legacy (pre-v2.0.0) and is not used by current builds.
+
+To rebuild the legacy custom bootstrap:
 
 ```bash
 # See full documentation
