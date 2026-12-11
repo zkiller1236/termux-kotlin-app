@@ -51,10 +51,26 @@ The channel carrying one session's bytes or **cell grid** from server to client:
 _Avoid_: pipe, socket layer, IPC
 
 **Image slice**:
-One cell of the **cell grid** that shows a cell-sized piece of an image (today only sixel) instead of a character.
-Its style holds the image number and the slice position, so it scrolls, is overwritten and is erased like text; the
-image is freed when no cell refers to it any more.
+One cell of the **cell grid** that shows a cell-sized piece of a **placement** instead of a character.
+Its style holds the placement number and the slice position, so it scrolls, is overwritten and is erased like text;
+the placement is freed when no cell refers to it any more.
 _Avoid_: tile, sprite, overlay (images are not drawn as a layer above the grid)
+
+**Kitty image**:
+Pixel data a program stored with the kitty graphics protocol, kept per screen buffer under an id (or a number) until a
+delete command, a newer image with the same id, or the memory budget removes it. Storing an image shows nothing; a
+**placement** or a **Unicode placeholder** does.
+_Avoid_: picture, upload, kitty bitmap
+
+**Placement**:
+One showing of an image at a position in the **cell grid**, made of **image slices**. A sixel image is exactly one
+placement; a **kitty image** can have many, each scaled or cropped on its own.
+_Avoid_: instance, copy, display
+
+**Unicode placeholder**:
+A cell holding U+10EEEE whose foreground colour names a **kitty image** and whose combining diacritics name the piece
+of it to draw there. Placeholders are ordinary text, so programs such as tmux move them without knowing about images.
+_Avoid_: virtual cell, image character
 
 **Fidelity**:
 Whether the **client** shows what the **server** believes is on screen — vim, tmux, true colour, wide glyphs, IME

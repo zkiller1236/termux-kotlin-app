@@ -535,30 +535,47 @@ class TerminalBuffer(
     }
 
     // ---------------------------------------------------------------------------------------------------------------
-    // Images (sixel). See [TerminalBitmap] for how an image lives in the cell grid.
+    // Images (sixel and kitty). See [TerminalBitmap] for how a placement lives in the cell grid.
 
-    /** The images referenced by cells of this buffer, by bitmap number, oldest first. */
+    /** The placements referenced by cells of this buffer, by bitmap number, oldest first. */
     private val mTerminalBitmaps = LinkedHashMap<Int, TerminalBitmap>()
 
-    /** The bytes held by [mTerminalBitmaps]. */
+    /** The bytes held by [mTerminalBitmaps] (sixel images; kitty placements share their image and count 0). */
     private var mTerminalBitmapsBytes = 0L
 
-    /** The number to try first for the next image. */
+    /** The number to try first for the next placement. */
     private var mNextTerminalBitmapNum = 0
 
     /** [System.nanoTime] of the last unforced [gcTerminalBitmaps] scan. */
     private var mLastTerminalBitmapsGc = 0L
 
-    /** The image a bitmap-slice [style] refers to, or null if it is not a slice or the image was dropped. */
+    /** Stored kitty images by id, oldest first. Freed only by delete commands, a new image with the same id, or eviction. */
+    private val mKittyImages = LinkedHashMap<Long, KittyImage>()
+
+    /** The bytes held by [mKittyImages]. */
+    private var mKittyImagesBytes = 0L
+
+    /** The id to try first for a kitty image the client gave only a number to. */
+    private var mNextKittyImageId = FIRST_ASSIGNED_KITTY_IMAGE_ID
+
+    /** The placement a bitmap-slice [style] refers to, or null if it is not a slice or the image was dropped. */
     @Synchronized
     fun getTerminalBitmap(style: Long): TerminalBitmap? {
         val num = TextStyle.getTerminalBitmapNum(style)
         return if (num < 0) null else mTerminalBitmaps[num]
     }
 
-    /** The number of images this buffer holds. */
+    /** The number of placements this buffer holds. */
     val terminalBitmapCount: Int
         @Synchronized get() = mTerminalBitmaps.size
+
+    /** The number of stored kitty images. */
+    val kittyImageCount: Int
+        @Synchronized get() = mKittyImages.size
+
+    /** The bytes all images of this buffer hold. */
+    val imageBytes: Long
+        @Synchronized get() = mTerminalBitmapsBytes + mKittyImagesBytes
 
     /**
      * Place a decoded [sixel] with its top-left corner at ([column], [row]), scrolling the screen up when the image
@@ -570,23 +587,34 @@ class TerminalBuffer(
         if (column !in 0 until mColumns || row !in 0 until mScreenRows) return 0
         val num = nextFreeTerminalBitmapNum()
         val bitmap = TerminalBitmap.fromSixel(num, sixel, cellWidth, cellHeight, mColumns - column) ?: return 0
-        makeRoomForTerminalBitmap(bitmap.byteCount)
+        makeRoomForImage(bitmap.byteCount)
         mTerminalBitmaps[num] = bitmap
         mTerminalBitmapsBytes += bitmap.byteCount
 
-        // Slice rows are addressed with 12 bits, and rows scrolled past the whole history are gone anyway.
-        val rows = minOf(bitmap.rows, 0xfff, mTotalRows)
+        val rows = minOf(bitmap.rows, MAX_SLICE_ROWS, mTotalRows)
+        val scrolled = writeSlices(num, column, row, bitmap.columns, rows, scroll = true)
+        return rows - scrolled
+    }
+
+    /**
+     * Write the slices of placement [num], [columns] x [rows] cells from ([column], [row]). With [scroll] the screen
+     * scrolls up when the placement runs past the bottom; otherwise the rows below the screen are cut off. Returns how
+     * many times the screen scrolled.
+     */
+    private fun writeSlices(num: Int, column: Int, row: Int, columns: Int, rows: Int, scroll: Boolean): Int {
         var scrolled = 0
+        val sliceColumns = minOf(columns, mColumns - column)
         for (i in 0 until rows) {
             if (row + i - scrolled == mScreenRows) {
+                if (!scroll) break
                 scrollDownOneLine(0, mScreenRows, TextStyle.NORMAL)
                 scrolled++
             }
-            for (j in 0 until bitmap.columns) {
+            for (j in 0 until sliceColumns) {
                 setChar(column + j, row + i - scrolled, ' '.code, TextStyle.encodeTerminalBitmap(num, j, i))
             }
         }
-        return rows - scrolled
+        return scrolled
     }
 
     private fun nextFreeTerminalBitmapNum(): Int {
@@ -600,11 +628,27 @@ class TerminalBuffer(
         return num
     }
 
-    private fun makeRoomForTerminalBitmap(bytes: Long) {
-        if (mTerminalBitmapsBytes + bytes <= TerminalBitmap.MAX_TOTAL_BYTES) return
+    /**
+     * Free memory until [bytes] more fit in [TerminalBitmap.MAX_TOTAL_BYTES]: first images no cell shows, then kitty
+     * images nothing shows, then the oldest sixel images, then the oldest kitty images.
+     */
+    private fun makeRoomForImage(bytes: Long) {
+        fun fits() = mTerminalBitmapsBytes + mKittyImagesBytes + bytes <= TerminalBitmap.MAX_TOTAL_BYTES
+        if (fits()) return
         gcTerminalBitmaps(force = true)
-        while (mTerminalBitmaps.isNotEmpty() && mTerminalBitmapsBytes + bytes > TerminalBitmap.MAX_TOTAL_BYTES) {
-            removeTerminalBitmap(mTerminalBitmaps.keys.first())
+        if (fits()) return
+        val shown = kittyImageIdsWithPlacements()
+        for (image in mKittyImages.values.toList()) {
+            if (fits()) return
+            if (image.id !in shown && image.virtualPlacements.isEmpty()) removeKittyImage(image.id)
+        }
+        for (bitmap in mTerminalBitmaps.values.toList()) {
+            if (fits()) return
+            if (bitmap.ownsImage) removeTerminalBitmap(bitmap.num)
+        }
+        for (id in mKittyImages.keys.toList()) {
+            if (fits()) return
+            removeKittyImage(id)
         }
     }
 
@@ -614,8 +658,9 @@ class TerminalBuffer(
     }
 
     /**
-     * Drop every image no cell refers to any more: scrolled out of the history, overwritten or erased. Unless
-     * [force]d, scans at most every few seconds, so it can be called after every chunk of output.
+     * Drop every placement no cell refers to any more: scrolled out of the history, overwritten or erased. Unless
+     * [force]d, scans at most every few seconds, so it can be called after every chunk of output. Stored kitty images
+     * stay: a client may place them again.
      */
     @Synchronized
     fun gcTerminalBitmaps(force: Boolean) {
@@ -640,5 +685,184 @@ class TerminalBuffer(
         for (num in mTerminalBitmaps.keys.toList()) {
             if (num !in referenced) removeTerminalBitmap(num)
         }
+    }
+
+    // Kitty graphics protocol ---------------------------------------------------------------------------------------
+
+    @Synchronized
+    fun getKittyImage(id: Long): KittyImage? = mKittyImages[id]
+
+    /** The newest kitty image with [number], or null. */
+    @Synchronized
+    fun getKittyImageByNumber(number: Long): KittyImage? = mKittyImages.values.lastOrNull { it.number == number }
+
+    /**
+     * Store a kitty image under [id], or under a new id if [id] is 0. An older image with the same id is deleted
+     * first, with all its placements, as the protocol requires.
+     */
+    @Synchronized
+    fun addKittyImage(id: Long, number: Long, image: TerminalImage): KittyImage {
+        var imageId = id
+        if (imageId == 0L) {
+            while (mKittyImages.containsKey(mNextKittyImageId)) mNextKittyImageId++
+            imageId = mNextKittyImageId++
+            if (mNextKittyImageId > MAX_KITTY_IMAGE_ID) mNextKittyImageId = FIRST_ASSIGNED_KITTY_IMAGE_ID
+        } else {
+            deleteKittyImage(imageId)
+        }
+        makeRoomForImage(image.byteCount)
+        val kittyImage = KittyImage(imageId, number, image)
+        mKittyImages[imageId] = kittyImage
+        mKittyImagesBytes += kittyImage.byteCount
+        return kittyImage
+    }
+
+    /**
+     * Show (part of) [kittyImage] with its top-left corner at ([column], [row]).
+     *
+     * The source rectangle ([srcX], [srcY], [srcWidth], [srcHeight]) must lie inside the image. [columns] and
+     * [rows] of 0 mean "from the image": both 0 is the natural pixel size; one given keeps the aspect ratio; both
+     * given letterboxes the image into that area. A placement with the same image id and a non-zero [placementId]
+     * is replaced. With [scroll] the screen scrolls when the image runs past the bottom, otherwise it is cut off.
+     *
+     * Returns the screen row the image starts on after scrolling, its columns and its rows, or null if it could
+     * not be placed.
+     */
+    @Synchronized
+    fun addKittyPlacement(
+        kittyImage: KittyImage, placementId: Long, column: Int, row: Int,
+        srcX: Int, srcY: Int, srcWidth: Int, srcHeight: Int,
+        columns: Int, rows: Int, cellWidth: Int, cellHeight: Int, scroll: Boolean
+    ): IntArray? {
+        if (column !in 0 until mColumns || row !in 0 until mScreenRows) return null
+        if (cellWidth <= 0 || cellHeight <= 0 || srcWidth <= 0 || srcHeight <= 0) return null
+        val box = FloatArray(4)
+        val placedColumns: Int
+        val placedRows: Int
+        if (columns > 0 && rows > 0) {
+            placedColumns = columns
+            placedRows = rows
+            KittyImage.fit(srcWidth, srcHeight, columns, rows, cellWidth, cellHeight, box)
+        } else {
+            val widthPx: Double
+            val heightPx: Double
+            when {
+                columns > 0 -> {
+                    widthPx = columns.toDouble() * cellWidth
+                    heightPx = widthPx * srcHeight / srcWidth
+                }
+                rows > 0 -> {
+                    heightPx = rows.toDouble() * cellHeight
+                    widthPx = heightPx * srcWidth / srcHeight
+                }
+                else -> {
+                    widthPx = srcWidth.toDouble()
+                    heightPx = srcHeight.toDouble()
+                }
+            }
+            placedColumns = if (columns > 0) columns else Math.ceil(widthPx / cellWidth).toInt()
+            placedRows = if (rows > 0) rows else Math.ceil(heightPx / cellHeight).toInt()
+            box[2] = (widthPx / cellWidth).toFloat()
+            box[3] = (heightPx / cellHeight).toFloat()
+        }
+        if (placedColumns <= 0 || placedRows <= 0) return null
+
+        if (placementId != 0L) {
+            deleteKittyPlacements { it.kittyImageId == kittyImage.id && it.kittyPlacementId == placementId }
+        }
+        val num = nextFreeTerminalBitmapNum()
+        val sliceRows = minOf(placedRows, MAX_SLICE_ROWS, mTotalRows)
+        val bitmap = TerminalBitmap(
+            num, kittyImage.image, srcX, srcY, srcWidth, srcHeight,
+            minOf(placedColumns, MAX_SLICE_ROWS), sliceRows, box[0], box[1], box[2], box[3],
+            ownsImage = false, kittyImageId = kittyImage.id, kittyPlacementId = placementId
+        )
+        mTerminalBitmaps[num] = bitmap
+        val scrolled = writeSlices(num, column, row, bitmap.columns, sliceRows, scroll)
+        return intArrayOf(row - scrolled, placedColumns, placedRows)
+    }
+
+    /**
+     * Remove every kitty placement [match] accepts from the whole buffer, history included: its cells become blank.
+     * Returns the image ids whose placements were removed.
+     */
+    @Synchronized
+    fun deleteKittyPlacements(match: (TerminalBitmap) -> Boolean): Set<Long> {
+        val nums = HashSet<Int>()
+        val ids = HashSet<Long>()
+        for (bitmap in mTerminalBitmaps.values) {
+            if (bitmap.kittyImageId != 0L && match(bitmap)) {
+                nums.add(bitmap.num)
+                ids.add(bitmap.kittyImageId)
+            }
+        }
+        if (nums.isEmpty()) return ids
+        for (line in mLines) {
+            if (line == null || !line.mHasTerminalBitmap) continue
+            for (column in 0 until minOf(mColumns, line.mStyle.size)) {
+                if (TextStyle.getTerminalBitmapNum(line.mStyle[column]) in nums) line.setChar(column, ' '.code, TextStyle.NORMAL)
+            }
+        }
+        for (num in nums) removeTerminalBitmap(num)
+        return ids
+    }
+
+    /** The kitty placements with a slice on a screen cell [cell] (column, screen row) accepts. */
+    @Synchronized
+    fun kittyPlacementsOnScreen(cell: (Int, Int) -> Boolean): Set<TerminalBitmap> {
+        val found = HashSet<TerminalBitmap>()
+        for (row in 0 until mScreenRows) {
+            val line = mLines[externalToInternalRow(row)] ?: continue
+            if (!line.mHasTerminalBitmap) continue
+            for (column in 0 until minOf(mColumns, line.mStyle.size)) {
+                val bitmap = getTerminalBitmap(line.mStyle[column]) ?: continue
+                if (bitmap.kittyImageId != 0L && cell(column, row)) found.add(bitmap)
+            }
+        }
+        return found
+    }
+
+    /** Delete kitty image [id], its placements and its virtual placements. */
+    @Synchronized
+    fun deleteKittyImage(id: Long) {
+        if (!mKittyImages.containsKey(id)) return
+        deleteKittyPlacements { it.kittyImageId == id }
+        removeKittyImage(id)
+    }
+
+    /** Free the data of kitty image [id] if nothing shows it any more: no placement and no virtual placement. */
+    @Synchronized
+    fun freeKittyImageIfUnused(id: Long) {
+        val image = mKittyImages[id] ?: return
+        if (image.virtualPlacements.isEmpty() && id !in kittyImageIdsWithPlacements()) removeKittyImage(id)
+    }
+
+    /** Delete all kitty images and their placements, as on a terminal reset. */
+    @Synchronized
+    fun clearKittyImages() {
+        deleteKittyPlacements { true }
+        mKittyImages.clear()
+        mKittyImagesBytes = 0
+    }
+
+    private fun kittyImageIdsWithPlacements(): Set<Long> =
+        mTerminalBitmaps.values.mapNotNullTo(HashSet()) { if (it.kittyImageId != 0L) it.kittyImageId else null }
+
+    private fun removeKittyImage(id: Long) {
+        val removed = mKittyImages.remove(id) ?: return
+        mKittyImagesBytes -= removed.byteCount
+        // Placements cannot outlive their image: their cells render empty until overwritten.
+        for (bitmap in mTerminalBitmaps.values.toList()) {
+            if (bitmap.kittyImageId == id) removeTerminalBitmap(bitmap.num)
+        }
+    }
+
+    companion object {
+        /** Slice rows and columns are addressed with 12 bits in a style. */
+        private const val MAX_SLICE_ROWS = 0xfff
+
+        /** Ids the terminal gives images sent with only a number start here, away from small client-chosen ids. */
+        private const val FIRST_ASSIGNED_KITTY_IMAGE_ID = 0xF000_0000L
+        private const val MAX_KITTY_IMAGE_ID = 0xFFFF_FFFFL
     }
 }

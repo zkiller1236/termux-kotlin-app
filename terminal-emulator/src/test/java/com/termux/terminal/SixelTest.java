@@ -82,8 +82,8 @@ public class SixelTest extends TerminalTestCase {
         assertFalse(TextStyle.isTerminalBitmap(getStyleAt(0, 2)));
         TerminalBitmap bitmap = mTerminal.getScreen().getTerminalBitmap(style);
         assertNotNull(bitmap);
-        assertEquals(26, bitmap.width);
-        assertEquals(15, bitmap.height);
+        assertEquals(26, bitmap.getWidth());
+        assertEquals(15, bitmap.getHeight());
         assertEquals(1, mTerminal.getScreen().getTerminalBitmapCount());
         // The cells read as blanks, so copied text stays clean.
         assertLineIs(0, "          ");
@@ -103,8 +103,8 @@ public class SixelTest extends TerminalTestCase {
         assertCursorAt(1, 0);
         // CR LF did not move the image: both sixels sit side by side, 2 pixels wide in one cell.
         TerminalBitmap bitmap = mTerminal.getScreen().getTerminalBitmap(getStyleAt(0, 0));
-        assertEquals(1, bitmap.getColumns());
-        assertEquals(1, bitmap.getRows());
+        assertEquals(1, bitmap.columns);
+        assertEquals(1, bitmap.rows);
     }
 
     public void testEscapeCancelsTheImage() {

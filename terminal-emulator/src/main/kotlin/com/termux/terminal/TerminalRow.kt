@@ -35,6 +35,10 @@ class TerminalRow(
     @JvmField
     var mHasTerminalBitmap: Boolean = false
 
+    /** If this row may hold a kitty Unicode placeholder ([KittyPlaceholder.PLACEHOLDER]). Only a hint; may be stale-true. */
+    @JvmField
+    var mHasKittyPlaceholder: Boolean = false
+
     init {
         mText = CharArray((SPARE_CAPACITY_FACTOR * mColumns).toInt())
         mStyle = LongArray(mColumns)
@@ -136,6 +140,7 @@ class TerminalRow(
         mSpaceUsed = mColumns.toShort()
         mHasNonOneWidthOrSurrogateChars = false
         mHasTerminalBitmap = TextStyle.isTerminalBitmap(style)
+        mHasKittyPlaceholder = false
     }
 
     // https://github.com/steven676/Android-Terminal-Emulator/commit/9a47042620bec87617f0b4f5d50568535668fe26
@@ -145,6 +150,7 @@ class TerminalRow(
 
         mStyle[columnToSet] = style
         if (TextStyle.isTerminalBitmap(style)) mHasTerminalBitmap = true
+        if (codePoint == KittyPlaceholder.PLACEHOLDER) mHasKittyPlaceholder = true
 
         val newCodePointDisplayWidth = WcWidth.width(codePoint)
 

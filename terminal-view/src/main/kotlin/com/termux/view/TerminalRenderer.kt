@@ -7,9 +7,12 @@ import android.graphics.PorterDuff
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import com.termux.terminal.KittyImage
+import com.termux.terminal.KittyPlaceholder
 import com.termux.terminal.TerminalBitmap
 import com.termux.terminal.TerminalBuffer
 import com.termux.terminal.TerminalEmulator
+import com.termux.terminal.TerminalImage
 import com.termux.terminal.TerminalRow
 import com.termux.terminal.TextStyle
 import com.termux.terminal.WcWidth
@@ -113,8 +116,17 @@ class TerminalRenderer(
                 val insideSelection = column >= selx1 && column <= selx2
                 // An image slice is drawn over the row afterwards; as text it is a blank in the default style, since
                 // its other style bits hold the slice address, not colors.
+                // A kitty placeholder keeps its colours (the background shows through a transparent image) but its
+                // glyph is hidden: the image is drawn over it afterwards.
                 val cellStyle = lineObject.getStyle(column)
-                val style = if (TextStyle.isTerminalBitmap(cellStyle)) TextStyle.NORMAL else cellStyle
+                val style = when {
+                    TextStyle.isTerminalBitmap(cellStyle) -> TextStyle.NORMAL
+                    codePoint == KittyPlaceholder.PLACEHOLDER -> TextStyle.encode(
+                        TextStyle.decodeForeColor(cellStyle), TextStyle.decodeBackColor(cellStyle),
+                        TextStyle.decodeEffect(cellStyle) or TextStyle.CHARACTER_ATTRIBUTE_INVISIBLE
+                    )
+                    else -> cellStyle
+                }
 
                 // Check if the measured text width for this code point is not the same as that expected by wcwidth().
                 // This could happen for some fonts which are not truly monospace, or for more exotic characters such as
@@ -174,41 +186,93 @@ class TerminalRenderer(
             )
 
             if (lineObject.mHasTerminalBitmap) drawTerminalBitmaps(canvas, screen, lineObject, columns, heightOffset)
+            if (lineObject.mHasKittyPlaceholder) drawKittyPlaceholders(canvas, screen, lineObject, columns, heightOffset)
         }
     }
 
     private val mBitmapSrcRect = Rect()
     private val mBitmapDestRect = RectF()
+    private val mSliceRects = FloatArray(8)
+    private val mFitBox = FloatArray(4)
+    private var mPlaceholderIds = LongArray(0)
+    private var mPlaceholderRows = IntArray(0)
+    private var mPlaceholderColumns = IntArray(0)
 
     /** Draw the image slices of one row; [y] is the row's baseline offset as passed to drawTextRun(). */
     private fun drawTerminalBitmaps(canvas: Canvas, screen: TerminalBuffer, lineObject: TerminalRow, columns: Int, y: Float) {
-        val top = y - mFontLineSpacingAndAscent + mFontAscent
         for (column in 0 until columns) {
             val style = lineObject.getStyle(column)
             if (!TextStyle.isTerminalBitmap(style)) continue
             val terminalBitmap = screen.getTerminalBitmap(style) ?: continue
-            val bitmap = androidBitmap(terminalBitmap) ?: continue
             val x = TextStyle.getTerminalBitmapX(style)
             val sliceY = TextStyle.getTerminalBitmapY(style)
             if (x >= terminalBitmap.columns || sliceY >= terminalBitmap.rows) continue
-            mBitmapSrcRect.set(
-                x * terminalBitmap.cellWidth, sliceY * terminalBitmap.cellHeight,
-                (x + 1) * terminalBitmap.cellWidth, (sliceY + 1) * terminalBitmap.cellHeight
-            )
-            val left = column * mFontWidth
-            mBitmapDestRect.set(left, top, left + mFontWidth, y)
-            canvas.drawBitmap(bitmap, mBitmapSrcRect, mBitmapDestRect, null)
+            if (!terminalBitmap.sliceRects(x, sliceY, mSliceRects)) continue
+            drawSlice(canvas, terminalBitmap.image, column, y)
         }
     }
 
-    /** The platform bitmap for [terminalBitmap], made once from its pixels, which are then released. */
-    private fun androidBitmap(terminalBitmap: TerminalBitmap): Bitmap? {
-        (terminalBitmap.renderCache as? Bitmap)?.let { return it }
-        val pixels = terminalBitmap.pixels ?: return null
+    /**
+     * Draw the kitty Unicode placeholders of one row: each placeholder cell shows the piece of its image's virtual
+     * placement its diacritics name, the image fitted into the placement's cells as kitty does.
+     */
+    private fun drawKittyPlaceholders(canvas: Canvas, screen: TerminalBuffer, lineObject: TerminalRow, columns: Int, y: Float) {
+        if (mPlaceholderIds.size < columns) {
+            mPlaceholderIds = LongArray(columns)
+            mPlaceholderRows = IntArray(columns)
+            mPlaceholderColumns = IntArray(columns)
+        }
+        if (!KittyPlaceholder.resolveRow(lineObject, columns, mPlaceholderIds, mPlaceholderRows, mPlaceholderColumns)) {
+            lineObject.mHasKittyPlaceholder = false
+            return
+        }
+        val cellWidth = Math.max(1, Math.round(mFontWidth))
+        val cellHeight = Math.max(1, mFontLineSpacing)
+        var lastId = -1L
+        var kittyImage: KittyImage? = null
+        var placement: IntArray? = null
+        for (column in 0 until columns) {
+            val id = mPlaceholderIds[column]
+            if (id <= 0) continue
+            if (id != lastId) {
+                lastId = id
+                kittyImage = screen.getKittyImage(id)
+                placement = kittyImage?.virtualPlacement(0)
+            }
+            val image = kittyImage?.image ?: continue
+            val virtual = placement ?: continue
+            val placementColumns = if (virtual[0] > 0) virtual[0] else (image.width + cellWidth - 1) / cellWidth
+            val placementRows = if (virtual[1] > 0) virtual[1] else (image.height + cellHeight - 1) / cellHeight
+            KittyImage.fit(image.width, image.height, placementColumns, placementRows, cellWidth, cellHeight, mFitBox)
+            if (!TerminalBitmap.sliceRects(
+                    0, 0, image.width, image.height, mFitBox[0], mFitBox[1], mFitBox[2], mFitBox[3],
+                    mPlaceholderColumns[column], mPlaceholderRows[column], mSliceRects
+                )
+            ) continue
+            drawSlice(canvas, image, column, y)
+        }
+    }
+
+    /** Draw [image] into the cell at [column] of the row with baseline [y], as [mSliceRects] says. */
+    private fun drawSlice(canvas: Canvas, image: TerminalImage, column: Int, y: Float) {
+        val bitmap = androidBitmap(image) ?: return
+        val top = y - mFontLineSpacingAndAscent + mFontAscent
+        val cellHeight = y - top
+        val left = column * mFontWidth
+        val r = mSliceRects
+        mBitmapSrcRect.set(r[4].toInt(), r[5].toInt(), Math.ceil(r[6].toDouble()).toInt(), Math.ceil(r[7].toDouble()).toInt())
+        mBitmapDestRect.set(left + r[0] * mFontWidth, top + r[1] * cellHeight, left + r[2] * mFontWidth, top + r[3] * cellHeight)
+        canvas.drawBitmap(bitmap, mBitmapSrcRect, mBitmapDestRect, null)
+    }
+
+    /** The platform bitmap for [image], made once from its pixels, which are then released. */
+    private fun androidBitmap(image: TerminalImage): Bitmap? {
+        (image.renderCache as? Bitmap)?.let { return it }
+        val pixels = image.pixels ?: return null
         return try {
-            Bitmap.createBitmap(pixels, terminalBitmap.width, terminalBitmap.height, Bitmap.Config.ARGB_8888).also {
-                terminalBitmap.renderCache = it
-                terminalBitmap.pixels = null
+            Bitmap.createBitmap(pixels, image.width, image.height, Bitmap.Config.ARGB_8888).also {
+                image.renderCache = it
+                image.pixels = null
             }
         } catch (t: Throwable) {
             // Out of memory or a bad size: the slices stay blank rather than taking the view down.

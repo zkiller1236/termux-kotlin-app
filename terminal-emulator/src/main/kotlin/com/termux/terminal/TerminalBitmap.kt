@@ -1,39 +1,55 @@
 package com.termux.terminal
 
 /**
- * An image shown in the cell grid, currently only created from a [TerminalSixel].
+ * One placement of an image in the cell grid: a sixel image, or one placement of a [KittyImage].
  *
- * The image is cut into cell-sized slices: each covered cell gets a style made by [TextStyle.encodeTerminalBitmap]
- * holding [num] and the slice position, so the slices scroll, get overwritten and are erased exactly like text. The
- * [TerminalBuffer] maps [num] back to this object and frees it once no cell refers to it any more.
+ * The placement covers [columns] x [rows] cells. Each covered cell gets a style made by
+ * [TextStyle.encodeTerminalBitmap] holding [num] and the slice position, so the slices scroll, get overwritten and are
+ * erased exactly like text. The [TerminalBuffer] maps [num] back to this object and frees it once no cell refers to
+ * it any more.
  *
- * The pixels are kept as ARGB ints, [width] x [height], both whole multiples of [cellWidth] and [cellHeight] taken at
- * the time the image arrived. The view converts them once into a platform bitmap kept in [renderCache] and may then
- * drop [pixels] to halve the memory held.
+ * The source rectangle [srcX], [srcY], [srcWidth], [srcHeight] (pixels of [image]) is drawn stretched into the box
+ * [boxX], [boxY], [boxWidth], [boxHeight], measured in cells from the top-left cell of the placement. The box may be
+ * smaller than the cells (an image ending inside a cell, or a letterboxed image); cells outside it stay empty. See
+ * [sliceRects].
  *
- * Ported from official Termux `TerminalBitmap.java` (Matan Ziv-Av, agnostic-apollo), GPLv3.
+ * Ported in part from official Termux `TerminalBitmap.java` (Matan Ziv-Av, agnostic-apollo), GPLv3.
  */
 class TerminalBitmap(
     @JvmField val num: Int,
-    pixels: IntArray,
-    @JvmField val width: Int,
-    @JvmField val height: Int,
-    @JvmField val cellWidth: Int,
-    @JvmField val cellHeight: Int
+    @JvmField val image: TerminalImage,
+    @JvmField val srcX: Int,
+    @JvmField val srcY: Int,
+    @JvmField val srcWidth: Int,
+    @JvmField val srcHeight: Int,
+    @JvmField val columns: Int,
+    @JvmField val rows: Int,
+    @JvmField val boxX: Float,
+    @JvmField val boxY: Float,
+    @JvmField val boxWidth: Float,
+    @JvmField val boxHeight: Float,
+    /** If this placement owns [image] (sixel), so its memory is counted here; a kitty image is counted by its store. */
+    @JvmField val ownsImage: Boolean,
+    /** The kitty image id this placement shows, 0 for sixel. */
+    @JvmField val kittyImageId: Long = 0,
+    /** The kitty placement id, 0 if none was given. */
+    @JvmField val kittyPlacementId: Long = 0
 ) {
-    /** The ARGB pixels, row by row; null once the view has converted them into [renderCache]. */
-    @Volatile
-    @JvmField
-    var pixels: IntArray? = pixels
+    /** The width of the image in pixels. */
+    val width: Int
+        get() = image.width
 
-    /** The platform bitmap the view made from [pixels]; opaque to the emulator. */
-    @Volatile
-    @JvmField
-    var renderCache: Any? = null
+    /** The height of the image in pixels. */
+    val height: Int
+        get() = image.height
 
-    /** The memory this image accounts for, in bytes, whichever form it is held in. */
+    /** The memory this placement accounts for, in bytes. */
     val byteCount: Long
-        get() = width.toLong() * height * 4
+        get() = if (ownsImage) image.byteCount else 0L
+
+    /** See [sliceRects]: the slice of this placement at cell ([x], [y]). */
+    fun sliceRects(x: Int, y: Int, out: FloatArray): Boolean =
+        sliceRects(srcX, srcY, srcWidth, srcHeight, boxX, boxY, boxWidth, boxHeight, x, y, out)
 
     companion object {
         /**
@@ -51,8 +67,39 @@ class TerminalBitmap(
         const val MAX_TOTAL_BYTES = 192L * 1024 * 1024
 
         /**
-         * Make the bitmap for a decoded [sixel], cropped to [maxColumns] cells wide and padded with transparent pixels
-         * to whole cells. Returns null for an empty image or when memory runs out.
+         * Where cell ([x], [y]) of a placement draws: the source rectangle ([srcX], [srcY], [srcWidth], [srcHeight])
+         * is stretched over the box ([boxX], [boxY], [boxWidth], [boxHeight]) given in cells. Writes into [out] the
+         * part of the cell to draw, as fractions of the cell (left, top, right, bottom in 0..1), then the source
+         * rectangle in pixels (left, top, right, bottom). Returns false if the box does not touch the cell.
+         */
+        @JvmStatic
+        fun sliceRects(
+            srcX: Int, srcY: Int, srcWidth: Int, srcHeight: Int,
+            boxX: Float, boxY: Float, boxWidth: Float, boxHeight: Float,
+            x: Int, y: Int, out: FloatArray
+        ): Boolean {
+            if (srcWidth <= 0 || srcHeight <= 0 || boxWidth <= 0f || boxHeight <= 0f) return false
+            val left = maxOf(x.toFloat(), boxX)
+            val top = maxOf(y.toFloat(), boxY)
+            val right = minOf(x + 1f, boxX + boxWidth)
+            val bottom = minOf(y + 1f, boxY + boxHeight)
+            if (right <= left || bottom <= top) return false
+            out[0] = left - x
+            out[1] = top - y
+            out[2] = right - x
+            out[3] = bottom - y
+            val scaleX = srcWidth / boxWidth
+            val scaleY = srcHeight / boxHeight
+            out[4] = srcX + (left - boxX) * scaleX
+            out[5] = srcY + (top - boxY) * scaleY
+            out[6] = srcX + (right - boxX) * scaleX
+            out[7] = srcY + (bottom - boxY) * scaleY
+            return true
+        }
+
+        /**
+         * Make the placement for a decoded [sixel] at 1:1 scale, cropped to [maxColumns] cells wide and padded with
+         * transparent pixels to whole cells. Returns null for an empty image or when memory runs out.
          */
         @JvmStatic
         fun fromSixel(num: Int, sixel: TerminalSixel, cellWidth: Int, cellHeight: Int, maxColumns: Int): TerminalBitmap? {
@@ -72,15 +119,10 @@ class TerminalBitmap(
             } catch (e: OutOfMemoryError) {
                 return null
             }
-            return TerminalBitmap(num, pixels, width, height, cellWidth, cellHeight)
+            return TerminalBitmap(
+                num, TerminalImage(pixels, width, height), 0, 0, width, height, columns, rows,
+                0f, 0f, columns.toFloat(), rows.toFloat(), ownsImage = true
+            )
         }
     }
-
-    /** The number of cell columns the image covers. */
-    val columns: Int
-        get() = width / cellWidth
-
-    /** The number of cell rows the image covers. */
-    val rows: Int
-        get() = height / cellHeight
 }

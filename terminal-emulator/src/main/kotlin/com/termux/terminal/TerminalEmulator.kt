@@ -267,6 +267,18 @@ class TerminalEmulator(
     @JvmField
     val mColors = TerminalColors()
 
+    /** The kitty graphics protocol, fed APC strings. */
+    private val mKittyGraphics = KittyGraphics(object : KittyGraphics.Host {
+        override val screen: TerminalBuffer get() = mScreen
+        override val cursorRow: Int get() = mCursorRow
+        override val cursorColumn: Int get() = mCursorCol
+        override val cellWidthPixels: Int get() = mCellWidthPixels
+        override val cellHeightPixels: Int get() = mCellHeightPixels
+        override fun write(reply: String) = mSession.write(reply)
+        override fun moveCursorPastImage(topRow: Int, columns: Int, rows: Int) = moveCursorPastKittyImage(topRow, columns, rows)
+        override fun log(message: String) = Logger.logWarn(mClient, LOG_TAG, message)
+    })
+
     init {
         mScreen = TerminalBuffer(columns, getTerminalTranscriptRows(transcriptRows), rows)
         mMainBuffer = mScreen
@@ -842,17 +854,35 @@ class TerminalEmulator(
         for (i in 0 until lineFeeds) doLinefeed()
     }
 
-    /** When in [ESC_APC] (APC, Application Program Command) sequence. */
+    /** When in [ESC_APC] (APC, Application Program Command) sequence: kitty graphics commands, others ignored. */
     private fun doApc(b: Int) {
         if (b == 27) {
             continueSequence(ESC_APC_ESCAPE)
+        } else {
+            mKittyGraphics.feed(b)
         }
-        // Eat APC sequences silently for now.
+    }
+
+    /**
+     * Kitty's cursor movement after a placement: right by its columns, down to its last row ([topRow] is where it
+     * starts after any scrolling), wrapping to the next line when that is past the right edge.
+     */
+    private fun moveCursorPastKittyImage(topRow: Int, columns: Int, rows: Int) {
+        mAboutToAutoWrap = false
+        var row = topRow + rows - 1
+        var column = mCursorCol + columns
+        if (column >= mColumns) {
+            column = 0
+            row++
+        }
+        setCursorRowCol(minOf(row, mRows - 1), column)
+        if (row >= mRows) doLinefeed()
     }
 
     /** When in [ESC_APC] (APC, Application Program Command) sequence. */
     private fun doApcEscape(b: Int) {
         if (b == '\\'.code) {
+            mKittyGraphics.end()
             finishSequence()
         } else {
             continueSequence(ESC_APC)
@@ -1000,8 +1030,11 @@ class TerminalEmulator(
                         }
                     }
                     if (resized) resizeScreen()
-                    if (newScreen === mAltBuffer)
+                    if (newScreen === mAltBuffer) {
                         newScreen.blockSet(0, 0, mColumns, mRows, ' '.code, getStyle())
+                        // Kitty graphics: images of the alternate screen are cleared with its text.
+                        newScreen.clearKittyImages()
+                    }
                 }
             }
             2004 -> { } // Bracketed paste mode - setting bit is enough.
@@ -1142,7 +1175,10 @@ class TerminalEmulator(
                 continueSequence(ESC_OSC)
             }
             '>'.code -> setDecsetinternalBit(DECSET_BIT_APPLICATION_KEYPAD, false) // DECKPNM
-            '_'.code -> continueSequence(ESC_APC) // APC
+            '_'.code -> { // APC
+                mKittyGraphics.start()
+                continueSequence(ESC_APC)
+            }
             else -> unknownSequence(b)
         }
     }
@@ -1887,6 +1923,9 @@ class TerminalEmulator(
     /** Reset terminal state so user can interact with it regardless of present state. */
     fun reset() {
         mSixel = null
+        mKittyGraphics.reset()
+        mMainBuffer.clearKittyImages()
+        mAltBuffer.clearKittyImages()
         mDcsEscPending = false
         setCursorStyle()
         mKittyKeyboardFlags = 0
