@@ -14,10 +14,11 @@ import java.util.zip.Inflater
  * are ignored. The payload is base64-decoded as it streams in, so a large image never sits in memory as text.
  *
  * Supported: actions t, T, p, q, d (all delete selectors); formats 24, 32 and 100 (PNG, decoded by [imageDecoder]);
- * zlib compression; direct, file and temporary-file transmission; chunking; Unicode placeholders (virtual
- * placements); feature queries. Not supported: shared memory, indexed-colour formats, animation (acknowledged and
- * ignored, so an animated image shows its first frame), z-index layering, pixel offsets, relative placements.
- * Placements replace the cells they cover; see [TerminalBitmap].
+ * zlib compression; direct, file and temporary-file transmission; chunking; pixel offsets (X, Y); Unicode
+ * placeholders (virtual placements); feature queries. Placements stack: a newer one is drawn over the image slices it
+ * does not fully hide, and deleting it shows them again ([TerminalBitmap.underlays]). Not supported: shared memory,
+ * indexed-colour formats, animation (acknowledged and ignored, so an animated image shows its first frame), z-index
+ * (newer is on top; images never go under text), relative placements. Text written over an image replaces it.
  *
  * See https://sw.kovidgoyal.net/kitty/graphics-protocol/
  */
@@ -281,7 +282,7 @@ class KittyGraphics(private val host: Host) {
                     't' -> value in setOf("d", "f", "t")
                     'o' -> value == "z"
                     'U', 'C' -> value == "1"
-                    's', 'v', 'S', 'O', 'x', 'y', 'w', 'h', 'c', 'r', 'p' -> true
+                    's', 'v', 'S', 'O', 'x', 'y', 'w', 'h', 'c', 'r', 'p', 'X', 'Y' -> true
                     'd' -> action == 'd' && value.length == 1 && value[0] in "aAiInNcCpPqQrRxXyYzZfF"
                     else -> false
                 }
@@ -435,7 +436,8 @@ class KittyGraphics(private val host: Host) {
         val moveCursor = cmd.int('C') != 1
         val placed = host.screen.addKittyPlacement(
             kittyImage, placementId, host.cursorColumn, host.cursorRow, srcX, srcY, srcWidth, srcHeight,
-            columns, rows, cellWidth, cellHeight, scroll = moveCursor
+            columns, rows, cellWidth, cellHeight, scroll = moveCursor,
+            offsetX = cmd.int('X').coerceIn(0, cellWidth - 1), offsetY = cmd.int('Y').coerceIn(0, cellHeight - 1)
         ) ?: throw Failure("EINVAL:Cannot place image")
         if (moveCursor) host.moveCursorPastImage(placed[0], placed[1], placed[2])
     }

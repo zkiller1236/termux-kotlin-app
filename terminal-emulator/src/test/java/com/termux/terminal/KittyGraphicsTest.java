@@ -71,6 +71,9 @@ public class KittyGraphicsTest extends TerminalTestCase {
         String reply = mOutput.getOutputAndClear();
         assertTrue(reply, reply.startsWith("\033_Gi=31,e=T"));
         assertTrue(reply, reply.contains(",U=1") && reply.contains(",C=1"));
+        enterString(kitty("a=q,i=34,e=p,X=3,Y=4", null));
+        String offsets = mOutput.getOutputAndClear();
+        assertTrue(offsets, offsets.contains(",X=3") && offsets.contains(",Y=4"));
         // Layering is not supported, so a non-default z is left out.
         assertFalse(reply, reply.contains("z="));
         assertTrue(reply, reply.endsWith(";OK\033\\"));
@@ -457,6 +460,90 @@ public class KittyGraphicsTest extends TerminalTestCase {
         // Deleting kitty images leaves the sixel alone.
         enterString(kitty("a=d,d=A", null));
         assertNotNull(bitmapAt(0, 1));
+    }
+
+    // Stacking, as kb draws: a base frame, then small patches placed with pixel offsets over it.
+
+    /** A base frame of 2x2 cells (26x30 pixels) at the top left, cursor kept. */
+    private void baseFrame() {
+        enterString(kitty("a=T,i=70,p=1,f=24,s=26,v=30,C=1,q=2", rgb(26, 30, 255, 255, 255)));
+    }
+
+    private void patch(int id, int width, int height, String keys) {
+        enterString(kitty("a=t,i=" + id + ",f=24,s=" + width + ",v=" + height + ",q=2", rgb(width, height, 255, 0, 0)));
+        enterString("\033[1;1H" + kitty("a=p,i=" + id + ",p=1," + keys + ",C=1,q=2", null));
+    }
+
+    public void testPatchWithOffsetStacksOverTheBase() {
+        withTerminalSized(10, 5);
+        baseFrame();
+        patch(71, 5, 5, "X=3,Y=4,z=1");
+        TerminalBitmap top = bitmapAt(0, 0);
+        assertEquals(71L, top.kittyImageId);
+        assertEquals(3f / 13, top.boxX, 0.001f);
+        assertEquals(4f / 15, top.boxY, 0.001f);
+        assertEquals(1, top.columns);
+        // The part of the cell the patch does not cover still shows the base.
+        long below = top.underlay(0, 0);
+        assertEquals(70L, mTerminal.getScreen().getTerminalBitmap(below).kittyImageId);
+        // The next cell is untouched base.
+        assertEquals(70L, bitmapAt(0, 1).kittyImageId);
+    }
+
+    public void testOpaquePatchCoveringTheCellKeepsNothingUnder() {
+        withTerminalSized(10, 5);
+        baseFrame();
+        patch(72, 13, 15, "z=1");
+        assertEquals(0L, bitmapAt(0, 0).underlay(0, 0));
+    }
+
+    public void testTransparentPatchKeepsTheBaseUnder() {
+        withTerminalSized(10, 5);
+        baseFrame();
+        enterString(kitty("a=t,i=73,f=32,s=13,v=15,q=2", new byte[13 * 15 * 4]));
+        enterString("\033[1;1H" + kitty("a=p,i=73,p=1,C=1,q=2", null));
+        assertTrue(bitmapAt(0, 0).underlay(0, 0) != 0L);
+    }
+
+    public void testRepeatedPatchesDoNotPileUp() {
+        withTerminalSized(10, 5);
+        baseFrame();
+        for (int i = 0; i < 20; i++) patch(80 + i, 5, 5, "X=3,Y=4");
+        TerminalBitmap top = bitmapAt(0, 0);
+        assertEquals(99L, top.kittyImageId);
+        // Earlier patches at the same spot are hidden by the newest one: only the base is kept under it.
+        TerminalBitmap under = mTerminal.getScreen().getTerminalBitmap(top.underlay(0, 0));
+        assertEquals(70L, under.kittyImageId);
+        assertEquals(0L, under.underlay(0, 0));
+        mTerminal.getScreen().gcTerminalBitmaps(true);
+        assertTrue(mTerminal.getScreen().getTerminalBitmapCount() <= 3);
+    }
+
+    public void testDeletingAPatchRevealsTheBase() {
+        withTerminalSized(10, 5);
+        baseFrame();
+        patch(74, 5, 5, "X=3,Y=4");
+        enterString(kitty("a=d,d=i,i=74", null));
+        assertEquals(70L, bitmapAt(0, 0).kittyImageId);
+    }
+
+    public void testLayersUnderAShownSliceSurviveGc() {
+        withTerminalSized(10, 5);
+        baseFrame();
+        patch(75, 5, 5, "X=3,Y=4");
+        mTerminal.getScreen().gcTerminalBitmaps(true);
+        long below = bitmapAt(0, 0).underlay(0, 0);
+        assertNotNull(mTerminal.getScreen().getTerminalBitmap(below));
+    }
+
+    public void testCellsOutsideALetterboxedImageKeepWhatTheyShow() {
+        withTerminalSized(10, 5);
+        baseFrame();
+        // A 1x3 image letterboxed into 3x1 cells (39x15 px) is 5 px wide at 17..22: inside the middle column only.
+        enterString(kitty("a=t,i=76,f=24,s=1,v=3,q=2", rgb(1, 3, 0, 0, 255)));
+        enterString("\033[1;1H" + kitty("a=p,i=76,p=1,c=3,r=1,C=1,q=2", null));
+        assertEquals(70L, bitmapAt(0, 0).kittyImageId);
+        assertEquals(76L, bitmapAt(0, 1).kittyImageId);
     }
 
     private static void assertArrayEquals(int[] expected, int[] actual) {

@@ -64,7 +64,9 @@ _Avoid_: picture, upload, kitty bitmap
 
 **Placement**:
 One showing of an image at a position in the **cell grid**, made of **image slices**. A sixel image is exactly one
-placement; a **kitty image** can have many, each scaled or cropped on its own.
+placement; a **kitty image** can have many, each scaled or cropped on its own. Kitty placements stack: a newer
+one is drawn over the **image slices** it does not fully hide, and deleting it shows them again. Text written over a
+placement still replaces it.
 _Avoid_: instance, copy, display
 
 **Unicode placeholder**:

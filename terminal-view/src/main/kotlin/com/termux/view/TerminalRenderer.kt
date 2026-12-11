@@ -203,13 +203,20 @@ class TerminalRenderer(
         for (column in 0 until columns) {
             val style = lineObject.getStyle(column)
             if (!TextStyle.isTerminalBitmap(style)) continue
-            val terminalBitmap = screen.getTerminalBitmap(style) ?: continue
-            val x = TextStyle.getTerminalBitmapX(style)
-            val sliceY = TextStyle.getTerminalBitmapY(style)
-            if (x >= terminalBitmap.columns || sliceY >= terminalBitmap.rows) continue
-            if (!terminalBitmap.sliceRects(x, sliceY, mSliceRects)) continue
-            drawSlice(canvas, terminalBitmap.image, column, y)
+            drawSliceStack(canvas, screen, style, column, y, 0)
         }
+    }
+
+    /** Draw the slice [style] names, after the layers under it (see [TerminalBitmap.underlays]). */
+    private fun drawSliceStack(canvas: Canvas, screen: TerminalBuffer, style: Long, column: Int, y: Float, depth: Int) {
+        val terminalBitmap = screen.getTerminalBitmap(style) ?: return
+        val x = TextStyle.getTerminalBitmapX(style)
+        val sliceY = TextStyle.getTerminalBitmapY(style)
+        if (x >= terminalBitmap.columns || sliceY >= terminalBitmap.rows) return
+        val below = terminalBitmap.underlay(x, sliceY)
+        if (below != 0L && depth < TerminalBitmap.MAX_LAYERS) drawSliceStack(canvas, screen, below, column, y, depth + 1)
+        if (!terminalBitmap.sliceRects(x, sliceY, mSliceRects)) return
+        drawSlice(canvas, terminalBitmap.image, column, y)
     }
 
     /**

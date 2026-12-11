@@ -601,20 +601,68 @@ class TerminalBuffer(
      * scrolls up when the placement runs past the bottom; otherwise the rows below the screen are cut off. Returns how
      * many times the screen scrolled.
      */
-    private fun writeSlices(num: Int, column: Int, row: Int, columns: Int, rows: Int, scroll: Boolean): Int {
+    private fun writeSlices(
+        num: Int, column: Int, row: Int, columns: Int, rows: Int, scroll: Boolean, layered: TerminalBitmap? = null
+    ): Int {
         var scrolled = 0
         val sliceColumns = minOf(columns, mColumns - column)
+        val rect = FloatArray(8)
         for (i in 0 until rows) {
             if (row + i - scrolled == mScreenRows) {
                 if (!scroll) break
                 scrollDownOneLine(0, mScreenRows, TextStyle.NORMAL)
                 scrolled++
             }
+            val screenRow = row + i - scrolled
             for (j in 0 until sliceColumns) {
-                setChar(column + j, row + i - scrolled, ' '.code, TextStyle.encodeTerminalBitmap(num, j, i))
+                if (layered != null) {
+                    // A cell the image does not reach (outside its box) keeps what it shows.
+                    if (!layered.sliceRects(j, i, rect)) continue
+                    val below = getStyleAt(screenRow, column + j)
+                    layered.setUnderlay(j, i, visibleUnder(below, rect, layered.image.opaque))
+                }
+                setChar(column + j, screenRow, ' '.code, TextStyle.encodeTerminalBitmap(num, j, i))
             }
         }
         return scrolled
+    }
+
+    /**
+     * What a new slice drawing over the cell part [rect] (fractions, as [TerminalBitmap.sliceRects] gives) leaves
+     * visible of the cell's current [style]: the slice to keep under it, or 0. Layers an opaque new slice hides
+     * completely are skipped, so repeatedly patching the same spot does not pile up; the stack is cut at
+     * [TerminalBitmap.MAX_LAYERS].
+     */
+    private fun visibleUnder(style: Long, rect: FloatArray, opaque: Boolean): Long {
+        var current = style
+        val below = FloatArray(8)
+        var guard = 0
+        while (TextStyle.isTerminalBitmap(current) && guard++ < TerminalBitmap.MAX_LAYERS) {
+            val bitmap = getTerminalBitmap(current) ?: return 0L
+            val x = TextStyle.getTerminalBitmapX(current)
+            val y = TextStyle.getTerminalBitmapY(current)
+            if (!bitmap.sliceRects(x, y, below)) {
+                current = bitmap.underlay(x, y)
+                continue
+            }
+            val hidden = opaque && rect[0] <= below[0] + EPSILON && rect[1] <= below[1] + EPSILON &&
+                rect[2] >= below[2] - EPSILON && rect[3] >= below[3] - EPSILON
+            if (!hidden) break
+            current = bitmap.underlay(x, y)
+        }
+        if (!TextStyle.isTerminalBitmap(current)) return 0L
+        // Cut the stack: the layer at the maximum depth loses what is under it.
+        var layer = current
+        for (depth in 1 until TerminalBitmap.MAX_LAYERS) {
+            val bitmap = getTerminalBitmap(layer) ?: break
+            val next = bitmap.underlay(TextStyle.getTerminalBitmapX(layer), TextStyle.getTerminalBitmapY(layer))
+            if (!TextStyle.isTerminalBitmap(next)) break
+            if (depth == TerminalBitmap.MAX_LAYERS - 1) {
+                bitmap.setUnderlay(TextStyle.getTerminalBitmapX(layer), TextStyle.getTerminalBitmapY(layer), 0L)
+            }
+            layer = next
+        }
+        return current
     }
 
     private fun nextFreeTerminalBitmapNum(): Int {
@@ -682,6 +730,15 @@ class TerminalBuffer(
             }
             line.mHasTerminalBitmap = found
         }
+        // Layers under a shown slice stay too.
+        val pending = ArrayDeque(referenced)
+        while (pending.isNotEmpty()) {
+            val underlays = mTerminalBitmaps[pending.removeFirst()]?.underlays ?: continue
+            for (style in underlays.values) {
+                val num = TextStyle.getTerminalBitmapNum(style)
+                if (num >= 0 && referenced.add(num)) pending.add(num)
+            }
+        }
         for (num in mTerminalBitmaps.keys.toList()) {
             if (num !in referenced) removeTerminalBitmap(num)
         }
@@ -732,7 +789,8 @@ class TerminalBuffer(
     fun addKittyPlacement(
         kittyImage: KittyImage, placementId: Long, column: Int, row: Int,
         srcX: Int, srcY: Int, srcWidth: Int, srcHeight: Int,
-        columns: Int, rows: Int, cellWidth: Int, cellHeight: Int, scroll: Boolean
+        columns: Int, rows: Int, cellWidth: Int, cellHeight: Int, scroll: Boolean,
+        offsetX: Int = 0, offsetY: Int = 0
     ): IntArray? {
         if (column !in 0 until mColumns || row !in 0 until mScreenRows) return null
         if (cellWidth <= 0 || cellHeight <= 0 || srcWidth <= 0 || srcHeight <= 0) return null
@@ -760,11 +818,14 @@ class TerminalBuffer(
                     heightPx = srcHeight.toDouble()
                 }
             }
-            placedColumns = if (columns > 0) columns else Math.ceil(widthPx / cellWidth).toInt()
-            placedRows = if (rows > 0) rows else Math.ceil(heightPx / cellHeight).toInt()
+            placedColumns = if (columns > 0) columns else Math.ceil((offsetX + widthPx) / cellWidth).toInt()
+            placedRows = if (rows > 0) rows else Math.ceil((offsetY + heightPx) / cellHeight).toInt()
             box[2] = (widthPx / cellWidth).toFloat()
             box[3] = (heightPx / cellHeight).toFloat()
         }
+        // Pixel offsets inside the first cell shift the image; kitty does not count them in given columns/rows.
+        box[0] += offsetX.toFloat() / cellWidth
+        box[1] += offsetY.toFloat() / cellHeight
         if (placedColumns <= 0 || placedRows <= 0) return null
 
         if (placementId != 0L) {
@@ -778,7 +839,7 @@ class TerminalBuffer(
             ownsImage = false, kittyImageId = kittyImage.id, kittyPlacementId = placementId
         )
         mTerminalBitmaps[num] = bitmap
-        val scrolled = writeSlices(num, column, row, bitmap.columns, sliceRows, scroll)
+        val scrolled = writeSlices(num, column, row, bitmap.columns, sliceRows, scroll, layered = bitmap)
         return intArrayOf(row - scrolled, placedColumns, placedRows)
     }
 
@@ -800,7 +861,16 @@ class TerminalBuffer(
         for (line in mLines) {
             if (line == null || !line.mHasTerminalBitmap) continue
             for (column in 0 until minOf(mColumns, line.mStyle.size)) {
-                if (TextStyle.getTerminalBitmapNum(line.mStyle[column]) in nums) line.setChar(column, ' '.code, TextStyle.NORMAL)
+                var style = line.mStyle[column]
+                if (TextStyle.getTerminalBitmapNum(style) !in nums) continue
+                // Reveal what the deleted layers were drawn over.
+                var guard = 0
+                while (TextStyle.getTerminalBitmapNum(style) in nums && guard++ < TerminalBitmap.MAX_LAYERS) {
+                    val bitmap = mTerminalBitmaps[TextStyle.getTerminalBitmapNum(style)] ?: break
+                    style = bitmap.underlay(TextStyle.getTerminalBitmapX(style), TextStyle.getTerminalBitmapY(style))
+                }
+                if (!TextStyle.isTerminalBitmap(style) || TextStyle.getTerminalBitmapNum(style) in nums) style = TextStyle.NORMAL
+                line.setChar(column, ' '.code, style)
             }
         }
         for (num in nums) removeTerminalBitmap(num)
@@ -858,6 +928,9 @@ class TerminalBuffer(
     }
 
     companion object {
+        /** Tolerance when comparing which part of a cell two slices cover. */
+        private const val EPSILON = 0.001f
+
         /** Slice rows and columns are addressed with 12 bits in a style. */
         private const val MAX_SLICE_ROWS = 0xfff
 

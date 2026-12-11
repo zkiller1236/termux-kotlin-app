@@ -21,6 +21,10 @@ class TerminalImage(
     @JvmField
     var renderCache: Any? = null
 
+    /** If every pixel is fully opaque, so a slice of it hides whatever it is drawn over. */
+    @JvmField
+    val opaque: Boolean = pixels.all { (it ushr 24) == 0xff }
+
     /** The memory this image accounts for, in bytes, whichever form it is held in. */
     val byteCount: Long
         get() = width.toLong() * height * 4

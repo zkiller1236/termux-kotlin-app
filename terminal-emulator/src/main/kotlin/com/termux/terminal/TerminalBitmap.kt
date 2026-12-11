@@ -35,6 +35,24 @@ class TerminalBitmap(
     /** The kitty placement id, 0 if none was given. */
     @JvmField val kittyPlacementId: Long = 0
 ) {
+    /**
+     * What each slice of this placement is drawn over, by [sliceKey]: the style of the slice that was in the cell
+     * before, which the renderer draws first. Only kept where this placement does not fully hide it.
+     */
+    @JvmField
+    var underlays: HashMap<Int, Long>? = null
+
+    /** The slice style under this placement's slice ([x], [y]), or 0 if none. */
+    fun underlay(x: Int, y: Int): Long = underlays?.get(sliceKey(x, y)) ?: 0L
+
+    fun setUnderlay(x: Int, y: Int, style: Long) {
+        if (style == 0L) {
+            underlays?.remove(sliceKey(x, y))
+        } else {
+            (underlays ?: HashMap<Int, Long>().also { underlays = it })[sliceKey(x, y)] = style
+        }
+    }
+
     /** The width of the image in pixels. */
     val width: Int
         get() = image.width
@@ -52,6 +70,12 @@ class TerminalBitmap(
         sliceRects(srcX, srcY, srcWidth, srcHeight, boxX, boxY, boxWidth, boxHeight, x, y, out)
 
     companion object {
+        /** How many images may be stacked in one cell; deeper ones are dropped. */
+        const val MAX_LAYERS = 8
+
+        @JvmStatic
+        fun sliceKey(x: Int, y: Int): Int = (y shl 12) or x
+
         /**
          * The most memory one image may use. 64 MiB is 16 megapixels: a 4K (3840x2160) image fits with room to spare,
          * while the transient decode buffer plus the final copy stays well inside an app's heap.
