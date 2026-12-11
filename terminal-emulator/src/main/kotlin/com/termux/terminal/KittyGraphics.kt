@@ -207,6 +207,10 @@ class KittyGraphics(private val host: Host) {
     }
 
     private fun execute(cmd: Command, data: ByteSink?, quiet: Int) {
+        // Only ids is the shape of our own reply (`i=31;OK`), echoed back by the tty when nothing reads it. It can
+        // never be a valid command (transmitting needs a size or a format), and answering it would be echoed again,
+        // in a loop. Measured on the handset: one unread query reply came back 10 times.
+        if (cmd.keys.keys.all { it == 'i' || it == 'I' || it == 'p' }) return
         val id = cmd.uint('i')
         val number = cmd.uint('I')
         if (id != 0L && number != 0L) {

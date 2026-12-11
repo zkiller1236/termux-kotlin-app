@@ -55,6 +55,16 @@ public class KittyGraphicsTest extends TerminalTestCase {
         assertEquals(0, mTerminal.getScreen().getKittyImageCount());
     }
 
+    public void testEchoedRepliesAreNotAnswered() {
+        withTerminalSized(10, 5);
+        // A reply the tty echoed back must not start a reply loop.
+        assertEnteringStringGivesResponse("\033_Gi=31;OK\033\\", "");
+        assertEnteringStringGivesResponse("\033_Gi=31;EINVAL:Missing image size\033\\", "");
+        assertEnteringStringGivesResponse("\033_Gi=99,I=13;OK\033\\", "");
+        assertEnteringStringGivesResponse("\033_Gi=16,p=7;OK\033\\", "");
+        assertEquals(0, mTerminal.getScreen().getKittyImageCount());
+    }
+
     public void testFeatureQueryEchoesSupportedKeys() {
         withTerminalSized(10, 5);
         enterString(kitty("a=q,i=31,e=T,U=1,C=1,z=-1", null));
