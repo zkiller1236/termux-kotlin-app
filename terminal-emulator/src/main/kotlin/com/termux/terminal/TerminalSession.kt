@@ -47,7 +47,10 @@ class TerminalSession(
 
     /** A queue written to from a separate thread when the process outputs, and read by main thread to process by terminal emulator. */
     @JvmField
-    internal val mProcessToTerminalIOQueue = ByteQueue(4096)
+    internal val mProcessToTerminalIOQueue = ByteQueue(PROCESS_OUTPUT_QUEUE_BYTES)
+
+    /** Whether a [MSG_NEW_INPUT] is already queued, so the reader thread does not post one per read. */
+    private val mNewInputPending = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /** A queue written to from the main thread due to user interaction, and read by another thread which forwards by writing to the [mTerminalFileDescriptor]. */
     @JvmField
@@ -118,12 +121,13 @@ class TerminalSession(
             override fun run() {
                 try {
                     FileInputStream(terminalFileDescriptorWrapped).use { termIn ->
-                        val buffer = ByteArray(4096)
+                        val buffer = ByteArray(64 * 1024)
                         while (true) {
                             val read = termIn.read(buffer)
                             if (read == -1) return
                             if (!mProcessToTerminalIOQueue.write(buffer, 0, read)) return
-                            mMainThreadHandler.sendEmptyMessage(MSG_NEW_INPUT)
+                            if (mNewInputPending.compareAndSet(false, true))
+                                mMainThreadHandler.sendEmptyMessage(MSG_NEW_INPUT)
                         }
                     }
                 } catch (e: Exception) {
@@ -278,14 +282,30 @@ class TerminalSession(
     @SuppressLint("HandlerLeak")
     inner class MainThreadHandler : Handler() {
 
-        val mReceiveBuffer = ByteArray(4 * 1024)
+        val mReceiveBuffer = ByteArray(64 * 1024)
 
+        /**
+         * Process output until the queue is empty or [INPUT_TIME_BUDGET_MS] has passed, then redraw once.
+         *
+         * Taking one 4 KB read per message redrew the whole view after every 4 KB. A 640x1138 kitty video frame is
+         * about 283 such reads, so 283 redraws of the image per frame: 0.8 fps, measured on the handset.
+         */
         override fun handleMessage(msg: Message) {
-            val bytesRead = mProcessToTerminalIOQueue.read(mReceiveBuffer, false)
-            if (bytesRead > 0) {
+            mNewInputPending.set(false)
+            val deadline = android.os.SystemClock.uptimeMillis() + INPUT_TIME_BUDGET_MS
+            var processed = false
+            while (true) {
+                val bytesRead = mProcessToTerminalIOQueue.read(mReceiveBuffer, false)
+                if (bytesRead <= 0) break
                 mEmulator?.append(mReceiveBuffer, bytesRead)
-                notifyScreenUpdate()
+                processed = true
+                if (android.os.SystemClock.uptimeMillis() >= deadline) {
+                    // Let the frame draw and input events run; continue after them.
+                    if (mNewInputPending.compareAndSet(false, true)) sendEmptyMessage(MSG_NEW_INPUT)
+                    break
+                }
             }
+            if (processed) notifyScreenUpdate()
 
             if (msg.what == MSG_PROCESS_EXITED) {
                 val exitCode = msg.obj as Int
@@ -310,6 +330,10 @@ class TerminalSession(
 
     companion object {
         private const val MSG_NEW_INPUT = 1
+        /** Process output buffered between the shell and the main thread. */
+        private const val PROCESS_OUTPUT_QUEUE_BYTES = 1024 * 1024
+        /** Main-thread time spent on output before a redraw; under one 120 Hz frame. */
+        private const val INPUT_TIME_BUDGET_MS = 6L
         private const val MSG_PROCESS_EXITED = 4
         private const val LOG_TAG = "TerminalSession"
 
