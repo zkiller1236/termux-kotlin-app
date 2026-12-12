@@ -60,3 +60,4 @@ repo/InRelease
 repo/*/Packages
 repo/*/Packages.gz
 repo/*/Packages.xz
+.kotlin/
