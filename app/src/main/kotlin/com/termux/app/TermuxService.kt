@@ -1083,6 +1083,20 @@ class TermuxService : Service(), AppShell.AppShellClient, TermuxSession.TermuxSe
     }
 
     /**
+     * Like [unsetTermuxTerminalSessionClient], but only if [termuxTerminalSessionActivityClient] is still the client.
+     *
+     * A finishing activity is destroyed after the next one has started: measured on the handset, `exit` followed by
+     * reopening Termux ran the new activity's [setTermuxTerminalSessionClient] 680 ms before the old activity's
+     * onDestroy. An unconditional unset there took the sessions away from the new activity, whose screen then never
+     * updated while typing still reached the shell.
+     */
+    @Synchronized
+    fun unsetTermuxTerminalSessionClient(termuxTerminalSessionActivityClient: TermuxTerminalSessionActivityClient?) {
+        if (termuxTerminalSessionActivityClient == null || mTermuxTerminalSessionActivityClient !== termuxTerminalSessionActivityClient) return
+        unsetTermuxTerminalSessionClient()
+    }
+
+    /**
      * This should be called when [TermuxActivity] has been destroyed and in [onUnbind]
      * so that the [TermuxService] and [TerminalSession] clients do not hold activity references.
      */

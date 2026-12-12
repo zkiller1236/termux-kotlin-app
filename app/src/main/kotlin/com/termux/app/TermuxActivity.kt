@@ -261,7 +261,7 @@ class TermuxActivity : AppCompatActivity(), ServiceConnection {
         if (mIsInvalidState) return
 
         mTermuxService?.let {
-            it.unsetTermuxTerminalSessionClient()
+            it.unsetTermuxTerminalSessionClient(mTermuxTerminalSessionActivityClient)
             mTermuxService = null
         }
 
