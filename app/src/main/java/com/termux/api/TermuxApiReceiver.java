@@ -91,11 +91,6 @@ public class TermuxApiReceiver extends BroadcastReceiver {
             return;
         }
 
-        if (DEFERRED_METHODS.contains(apiMethod)) {
-            returnError(intent, "API method is not implemented in this build yet: " + apiMethod);
-            return;
-        }
-
         switch (apiMethod) {
             case "AudioInfo":
                 AudioAPI.onReceive(this, context, intent);
@@ -282,14 +277,6 @@ public class TermuxApiReceiver extends BroadcastReceiver {
                 returnError(intent, "API method is not implemented: " + apiMethod);
         }
     }
-
-    /**
-     * Methods whose permissions (SMS, call log, contacts, phone, notification access) this build does not declare
-     * yet. They answer with an error instead of reaching a permission request that could never succeed.
-     */
-    private static final java.util.Set<String> DEFERRED_METHODS = new java.util.HashSet<>(java.util.Arrays.asList(
-            "CallLog", "ContactList", "NotificationList", "SmsInbox", "SmsSend",
-            "TelephonyCall", "TelephonyCellInfo", "TelephonyDeviceInfo"));
 
     /** Answer the client with `{"error": message}`, so it exits instead of waiting for a result. */
     private void returnError(Intent intent, String message) {

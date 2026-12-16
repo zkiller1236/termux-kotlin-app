@@ -47,8 +47,14 @@
     <uses-permission android:name="android.permission.CAMERA" />
 
     <!-- Integrated Termux:API methods. Runtime permissions are requested by TermuxApiPermissionActivity the first
-         time a command needs them. SMS, call log, contacts, phone and notification access are not declared yet. -->
+         time a command needs them. Notification listing needs notification access, granted by the user in Settings. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.READ_SMS" />
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
@@ -434,6 +440,14 @@
         <service android:name=".api.apis.TextToSpeechAPI$TextToSpeechService" android:exported="false" />
         <service android:name=".api.apis.WallpaperAPI$WallpaperService" android:exported="false" />
         <service android:name=".api.apis.UsbAPI$UsbService" android:exported="false" />
+        <service
+            android:name=".api.apis.NotificationListAPI$NotificationService"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
 
         <!-- Widget RemoteViews Service for list widget -->
         <service
