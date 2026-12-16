@@ -25,6 +25,13 @@ ext {
 android {
     namespace "com.termux"
 
+    // docs/FORK_CHANGES.md ships in the app (assets/fork-docs/) and is installed for `termux-fork-changes`.
+    sourceSets {
+        main {
+            assets.srcDirs += "$buildDir/generated/fork-docs-assets"
+        }
+    }
+
     compileSdk libs.versions.compileSdk.get().toInteger()
     ndkVersion = System.getenv("JITPACK_NDK_VERSION") ?: project.properties.ndkVersion
     def appVersionName = System.getenv("TERMUX_APP_VERSION_NAME") ?: ""
@@ -489,4 +496,12 @@ afterEvaluate {
 // Make preBuild depend on downloadBootstraps to ensure bootstrap files exist before any build
 tasks.named('preBuild').configure {
     dependsOn downloadBootstraps
+}
+
+def copyForkDocs = tasks.register("copyForkDocs", Copy) {
+    from(rootProject.file("docs/FORK_CHANGES.md"))
+    into("$buildDir/generated/fork-docs-assets/fork-docs")
+}
+tasks.matching { it.name ==~ /merge.*Assets/ || it.name ==~ /.*[Ll]int.*/ || it.name ==~ /generate.*Assets/ }.configureEach {
+    dependsOn(copyForkDocs)
 }

@@ -1,0 +1,18 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# termux-fork-changes: show how this Termux build differs from the original Termux.
+# Installed and kept up to date by the Termux app; local edits are overwritten.
+set -euo pipefail
+DOC=/data/data/com.termux/files/usr/share/doc/termux-kotlin/FORK_CHANGES.md
+case "${1:-}" in
+    -h | --help) echo "Usage: termux-fork-changes [--path]   (--path prints the file's location)"; exit 0 ;;
+    --path) echo "$DOC"; exit 0 ;;
+    "") ;;
+    *) echo "Usage: termux-fork-changes [--path]" >&2; exit 1 ;;
+esac
+[ -f "$DOC" ] || { echo "termux-fork-changes: $DOC is missing; restart Termux to reinstall it" >&2; exit 1; }
+if [ -t 1 ]; then
+    if command -v glow > /dev/null; then exec glow -p "$DOC"; fi
+    pager=${PAGER:-less}
+    if command -v "${pager%% *}" > /dev/null; then exec $pager "$DOC"; fi
+fi
+cat "$DOC"

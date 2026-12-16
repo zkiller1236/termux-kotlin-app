@@ -2,7 +2,9 @@
 
 This build (github.com/zkiller1236/termux-kotlin-app, a fork of guaje/termux-kotlin-app) behaves differently from
 the original Termux app in the ways below. Each section says what changed, how to use it, and what was measured on
-the handset (Galaxy S24, Android 16). Terms in **bold** are defined in [GLOSSARY.md](../GLOSSARY.md).
+the handset (Galaxy S24, Android 16). Terms in **bold** are defined in [GLOSSARY.md](https://github.com/zkiller1236/termux-kotlin-app/blob/main/GLOSSARY.md).
+
+In Termux, run `termux-fork-changes` to read this guide (`termux-fork-changes --path` prints where it is installed).
 
 | Version | Change |
 |---|---|
@@ -15,6 +17,7 @@ the handset (Galaxy S24, Android 16). Terms in **bold** are defined in [GLOSSARY
 | 2.7.4 | The screen no longer freezes after `exit` and reopening Termux |
 | 2.7.5–2.7.6 | Full Termux:API built into the app (no separate Termux:API APK) |
 | 2.7.7 | `termux-audio-output`: play PulseAudio on the speaker or Bluetooth |
+| 2.7.8 | `termux-fork-changes` shows this guide inside Termux |
 
 ## Images in the terminal
 

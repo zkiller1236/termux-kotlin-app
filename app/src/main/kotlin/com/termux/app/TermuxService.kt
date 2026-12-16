@@ -137,9 +137,9 @@ class TermuxService : Service(), AppShell.AppShellClient, TermuxSession.TermuxSe
         Logger.logVerbose(LOG_TAG, "onCreate")
         updateReliabilityWarningAsync()
 
-        // Relay PulseAudio to the output chosen with termux-audio-output, and keep that command installed.
+        // Relay PulseAudio to the output chosen with termux-audio-output; keep the fork's own commands installed.
         com.termux.app.audio.AudioRelay.startIfEnabled(this)
-        com.termux.app.audio.AudioOutputCommand.installAsync(this)
+        ForkFiles.installAsync(this)
 
         // Get Termux app SharedProperties without loading from disk since TermuxApplication handles
         // load and TermuxActivity handles reloads
