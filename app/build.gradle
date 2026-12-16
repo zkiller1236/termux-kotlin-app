@@ -225,6 +225,9 @@ dependencies {
     implementation libs.androidx.fragment.ktx
     implementation libs.androidx.drawerlayout
     implementation libs.androidx.preference
+    // Integrated Termux:API methods (termux-fingerprint, termux-notification media buttons).
+    implementation "androidx.biometric:biometric:1.2.0-alpha05"
+    implementation "androidx.media:media:1.7.0"
     implementation libs.androidx.viewpager
     
     // Lifecycle

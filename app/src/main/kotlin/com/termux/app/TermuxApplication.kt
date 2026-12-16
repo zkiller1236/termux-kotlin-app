@@ -25,6 +25,10 @@ class TermuxApplication : Application() {
 
         val context = applicationContext
 
+        // The integrated Termux:API methods return results and report errors through this context. Without it, the
+        // first failing API call crashed the app (NullPointerException in ResultReturner's error path).
+        com.termux.api.util.ResultReturner.setContext(this)
+
         // Set crash handler for the app
         TermuxCrashUtils.setDefaultCrashHandler(this)
 
