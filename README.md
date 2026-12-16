@@ -22,6 +22,9 @@
 
 </div>
 
+> **This fork differs from the original Termux.** Images in the terminal (sixel, kitty), Termux:API built in,
+> `termux-audio-output` and more: see [docs/FORK_CHANGES.md](docs/FORK_CHANGES.md).
+
 ---
 
 ## 📱 What is Termux?
@@ -198,10 +201,10 @@ termuxctl device battery --json --extended
 # List available APIs
 termuxctl device list
 
-# Coming soon: location, sensors, clipboard, camera, wifi, and more
-termuxctl device location --provider gps
-termuxctl device sensor --name accelerometer
 ```
+
+The standard `termux-*` commands (`termux-microphone-record`, `termux-location`, `termux-sensor`,
+`termux-clipboard-get`, ...) also work without the Termux:API app: see [docs/FORK_CHANGES.md](docs/FORK_CHANGES.md#termuxapi-built-in-275-276).
 
 **Features:**
 - ✅ **Zero Setup** - APIs work immediately after install
