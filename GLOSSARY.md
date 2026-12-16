@@ -74,6 +74,12 @@ A cell holding U+10EEEE whose foreground colour names a **kitty image** and whos
 of it to draw there. Placeholders are ordinary text, so programs such as tmux move them without knowing about images.
 _Avoid_: virtual cell, image character
 
+**Audio relay**:
+The path that lets PulseAudio programs play on a device the user chose instead of where Android routes media: a
+PulseAudio pipe sink writes PCM into a FIFO, and the app plays it with an AudioTrack bound to the phone speaker or
+a Bluetooth output. Chosen with `termux-audio-output`; `auto` turns it off.
+_Avoid_: audio proxy, audio bridge, output override
+
 **Fidelity**:
 Whether the **client** shows what the **server** believes is on screen — vim, tmux, true colour, wide glyphs, IME
 composition included. Measured by the **fidelity gate**, never asserted.

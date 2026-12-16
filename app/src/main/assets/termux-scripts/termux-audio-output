@@ -1,0 +1,93 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# termux-audio-output: choose where audio from PulseAudio plays.
+# Installed and kept up to date by the Termux app; local edits are overwritten.
+set -euo pipefail
+
+PREFIX=/data/data/com.termux/files/usr
+FIFO=$PREFIX/tmp/termux-audio-relay
+CONF=$HOME/.config/pulse/default.pa
+BACKUP=$CONF.bak-termux-audio-output
+BEGIN='# >>> termux-audio-output (managed, do not edit) >>>'
+END='# <<< termux-audio-output <<<'
+SINK=termux_app
+SINK_ARGS="file=$FIFO sink_name=$SINK format=s16le rate=48000 channels=2 sink_properties=device.description=Termux-app-output"
+
+usage() {
+    cat <<USAGE
+Usage: termux-audio-output [speaker | bluetooth | auto | status]
+  speaker    play PulseAudio programs (mpv, paplay, ...) on the phone speaker
+  bluetooth  play them on the connected Bluetooth device (speaker when none)
+  auto       Android's normal routing (undo the above)
+  status     show the current choice (default)
+The Termux app relays the audio; PulseAudio is pointed at it through
+$CONF (a backup of an existing file is kept as $BACKUP).
+USAGE
+}
+
+case "${1:-status}" in
+    speaker | bluetooth | auto) device=$1 ;;
+    status) device= ;;
+    -h | --help) usage; exit 0 ;;
+    *) usage >&2; exit 1 ;;
+esac
+[ $# -le 1 ] || { usage >&2; exit 1; }
+
+api() { "$PREFIX/libexec/termux-api" AudioOutput "$@"; }
+
+if [ -z "$device" ]; then
+    api
+    exit 0
+fi
+
+result=$(api --es device "$device")
+printf '%s\n' "$result"
+case "$result" in *'"error"'*) exit 1 ;; esac
+
+# Remove our block from the PulseAudio config, leaving everything else as it was.
+strip_block() {
+    [ -f "$CONF" ] || return 0
+    awk -v b="$BEGIN" -v e="$END" '$0 == b { skip = 1; next } $0 == e { skip = 0; next } !skip' "$CONF" > "$CONF.tmp"
+    mv "$CONF.tmp" "$CONF"
+}
+
+pulse_running() { pgrep -x pulseaudio > /dev/null 2>&1; }
+
+move_inputs_to() {
+    pactl list short sink-inputs | while read -r id _; do
+        pactl move-sink-input "$id" "$1" || true
+    done
+}
+
+if [ "$device" = auto ]; then
+    strip_block
+    if pulse_running; then
+        other=$(pactl list short sinks | awk -v s="$SINK" '$2 != s { print $2; exit }')
+        if [ -n "$other" ]; then
+            pactl set-default-sink "$other"
+            move_inputs_to "$other"
+        fi
+        pactl list short modules | awk -v f="file=$FIFO" '$2 == "module-pipe-sink" && index($0, f) { print $1 }' |
+            while read -r id; do pactl unload-module "$id"; done
+    fi
+    echo "PulseAudio uses Android's normal routing again."
+    exit 0
+fi
+
+mkdir -p "$(dirname "$CONF")"
+if [ ! -f "$CONF" ]; then
+    printf '.include %s/etc/pulse/default.pa\n' "$PREFIX" > "$CONF"
+elif ! grep -qxF "$BEGIN" "$CONF" && [ ! -e "$BACKUP" ]; then
+    cp -p "$CONF" "$BACKUP"
+fi
+strip_block
+printf '%s\nload-module module-pipe-sink %s\nset-default-sink %s\n%s\n' "$BEGIN" "$SINK_ARGS" "$SINK" "$END" >> "$CONF"
+
+if pulse_running; then
+    if ! pactl list short sinks | awk -v s="$SINK" '$2 == s { found = 1 } END { exit !found }'; then
+        # shellcheck disable=SC2086
+        pactl load-module module-pipe-sink $SINK_ARGS > /dev/null
+    fi
+    pactl set-default-sink "$SINK"
+    move_inputs_to "$SINK"
+fi
+echo "PulseAudio now plays through the Termux app on: $device"

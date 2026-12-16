@@ -137,6 +137,10 @@ class TermuxService : Service(), AppShell.AppShellClient, TermuxSession.TermuxSe
         Logger.logVerbose(LOG_TAG, "onCreate")
         updateReliabilityWarningAsync()
 
+        // Relay PulseAudio to the output chosen with termux-audio-output, and keep that command installed.
+        com.termux.app.audio.AudioRelay.startIfEnabled(this)
+        com.termux.app.audio.AudioOutputCommand.installAsync(this)
+
         // Get Termux app SharedProperties without loading from disk since TermuxApplication handles
         // load and TermuxActivity handles reloads
         val properties = TermuxAppSharedProperties.getProperties()
@@ -272,6 +276,7 @@ class TermuxService : Service(), AppShell.AppShellClient, TermuxSession.TermuxSe
      */
     override fun onDestroy() {
         Logger.logVerbose(LOG_TAG, "onDestroy")
+        com.termux.app.audio.AudioRelay.stop(this)
 
         mTearingDown = true
 
